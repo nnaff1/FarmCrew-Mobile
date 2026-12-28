@@ -12,6 +12,7 @@ import { AgentRunRecord, useFarmCrew } from '@/store/farmcrew-store';
 export default function AgentsScreen() {
   const insets = useSafeAreaInsets();
   const {
+    activePod,
     autonomyMode,
     latestAgentRun,
     agentHistory,
@@ -19,10 +20,16 @@ export default function AgentsScreen() {
     cooldownRemaining,
     interlockRemaining,
     emergencyLocked,
+    doseDryRunLocked,
+    dryRunFailures,
+    evaporationAlert,
+    sensorAnomaly,
     telemetry,
     runAgentTick,
     approveCommand,
     rejectCommand,
+    resetDryRunLock,
+    acknowledgeEvaporationTopUp,
     setQuickSheetOpen,
   } = useFarmCrew();
 
@@ -63,7 +70,7 @@ export default function AgentsScreen() {
           <View>
             <Text style={styles.screenTitle}>Agen AI & Mandor</Text>
             <Text style={styles.screenSub}>
-              Pipeline 4 Agen • Mode {autonomyMode.toUpperCase()}
+              {activePod.name} • Mode {autonomyMode.toUpperCase()}
             </Text>
           </View>
 
@@ -93,7 +100,9 @@ export default function AgentsScreen() {
               <Text style={styles.approvalHeadline}>
                 {item.tool === 'dose_nutrient'
                   ? `Dosing Nutrisi AB Mix (${item.durationSec} detik)`
-                  : `Aktifkan Cooling Fan (${item.durationSec} detik)`}
+                  : item.tool === 'set_light'
+                    ? 'Aktifkan Grow Light 10W'
+                    : `Aktifkan Cooling Fan (${item.durationSec} detik)`}
               </Text>
               <Text style={styles.approvalBody}>{item.reason}</Text>
 
@@ -239,13 +248,45 @@ export default function AgentsScreen() {
               status={
                 emergencyLocked
                   ? 'E-STOP'
-                  : telemetry.esp32Status === 'online'
-                    ? 'Online'
-                    : 'Simulasi'
+                  : sensorAnomaly
+                    ? 'Sensor Err'
+                    : telemetry.esp32Status === 'online'
+                      ? 'Online'
+                      : 'Simulasi'
               }
-              danger={emergencyLocked}
+              danger={emergencyLocked || sensorAnomaly}
+            />
+            <GuardTile
+              label="Anti Dry-Run"
+              limit={`+${PRD_LIMITS.dryRunMinGainPpm} ppm`}
+              status={doseDryRunLocked ? 'Terkunci (2/2)' : `Gagal ${dryRunFailures}/2`}
+              warn={dryRunFailures > 0}
+              danger={doseDryRunLocked}
+            />
+            <GuardTile
+              label="Grow Light"
+              limit="10W USB"
+              status={telemetry.lightOn ? 'ON' : 'OFF'}
+              active={telemetry.lightOn}
             />
           </View>
+
+          {(doseDryRunLocked || evaporationAlert) ? (
+            <View style={styles.recoveryRow}>
+              {doseDryRunLocked ? (
+                <Pressable onPress={resetDryRunLock} style={styles.recoveryChip}>
+                  <Ionicons name="lock-open-outline" size={14} color={FarmColors.emeraldDark} />
+                  <Text style={styles.recoveryChipText}>Buka Kunci Pompa 2</Text>
+                </Pressable>
+              ) : null}
+              {evaporationAlert ? (
+                <Pressable onPress={acknowledgeEvaporationTopUp} style={styles.recoveryChip}>
+                  <Ionicons name="water-outline" size={14} color={FarmColors.emeraldDark} />
+                  <Text style={styles.recoveryChipText}>Konfirmasi Top-Up Air</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </GlassCard>
 
         {/* Recent 4-Agent Decisions Audit */}
@@ -685,5 +726,28 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: FarmColors.inkSecondary,
     lineHeight: 16,
+  },
+  recoveryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  recoveryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(206, 246, 166, 0.72)',
+    borderWidth: 1,
+    borderColor: FarmColors.limeMid,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: FarmRadius.pill,
+  },
+  recoveryChipText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
   },
 });

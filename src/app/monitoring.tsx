@@ -9,7 +9,7 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Path, Stop } from 'reac
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
 import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
-import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
+import { computeVpdKpa, FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
 import { TelemetrySample, useFarmCrew } from '@/store/farmcrew-store';
 
 type TimeRangeKey = '12h' | '24h' | '48h' | 'week' | 'month';
@@ -28,12 +28,6 @@ const SENSOR_LENSES: { key: SensorLensKey; label: string }[] = [
   { key: 'tds', label: 'Nutrisi AB Mix (Analog TDS)' },
   { key: 'climate', label: 'Iklim Kanopi (DHT22)' },
 ];
-
-function computeVpdKpa(tempC: number, rh: number): string {
-  const svp = 0.61078 * Math.exp((17.27 * tempC) / (tempC + 237.3));
-  const vpd = svp * (1 - rh / 100);
-  return vpd.toFixed(2);
-}
 
 function buildDotColumns(count: number, maxCols: number): number[] {
   if (count <= 0) return [0];
@@ -91,6 +85,7 @@ function getSampleBarState(
 export default function MonitoringScreen() {
   const insets = useSafeAreaInsets();
   const {
+    activePod,
     telemetry,
     telemetryHistory,
     agentHistory,
@@ -199,7 +194,7 @@ export default function MonitoringScreen() {
   }, [emergencyLocked, healthScore, telemetry.tdsPpm, telemetry.temperature]);
 
   const vpdKpa = useMemo(
-    () => computeVpdKpa(telemetry.temperature, telemetry.humidity),
+    () => computeVpdKpa(telemetry.temperature, telemetry.humidity).toFixed(2),
     [telemetry.humidity, telemetry.temperature],
   );
 
@@ -229,9 +224,11 @@ export default function MonitoringScreen() {
         : 'Pompa Sirkulasi ON'
       : telemetry.fanOn
         ? 'Cooling Fan ON'
-        : cooldownRemaining > 0
-          ? `Cooldown ${cooldownRemaining}d`
-          : '3 Relay Standby';
+        : telemetry.lightOn
+          ? 'Grow Light 10W ON'
+          : cooldownRemaining > 0
+            ? `Cooldown ${cooldownRemaining}d`
+            : '4 Relay Standby';
 
   const iconButton = (icon: keyof typeof Ionicons.glyphMap, onPress: () => void, label: string) => (
     <Pressable
@@ -267,7 +264,7 @@ export default function MonitoringScreen() {
         {/* Top Nav */}
         <View style={styles.topNav}>
           {iconButton('chevron-back', handleBack, 'Kembali ke Status')}
-          <Text style={styles.navTitle}>Monitoring Bak #01</Text>
+          <Text style={styles.navTitle}>{activePod.name}</Text>
           {iconButton('options-outline', () => setQuickSheetOpen(true), 'Buka Aksi Cepat & Simulator')}
         </View>
 
@@ -467,6 +464,9 @@ export default function MonitoringScreen() {
             </View>
             <View style={styles.liveChip}>
               <Text style={styles.liveChipText}>{telemetry.humidity}% RH</Text>
+            </View>
+            <View style={styles.liveChip}>
+              <Text style={styles.liveChipText}>VPD {vpdKpa} kPa</Text>
             </View>
             <View style={styles.liveChip}>
               <Text style={styles.liveChipText}>

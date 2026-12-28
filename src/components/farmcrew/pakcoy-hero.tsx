@@ -34,6 +34,7 @@ interface PakcoyHeroProps {
   pumpCircOn: boolean;
   pumpDoseOn: boolean;
   fanOn: boolean;
+  lightOn: boolean;
   activeFocus: HeroFocusKey;
   emergencyLocked: boolean;
 }
@@ -51,6 +52,7 @@ export function PakcoyHero({
   pumpCircOn,
   pumpDoseOn,
   fanOn,
+  lightOn,
   activeFocus,
   emergencyLocked,
 }: PakcoyHeroProps) {
@@ -96,6 +98,7 @@ export function PakcoyHero({
     pumpCircOn,
     pumpDoseOn,
     fanOn,
+    lightOn,
   });
 
   const calloutCardInner = (
@@ -140,8 +143,11 @@ export function PakcoyHero({
             </SvgLinearGradient>
           </Defs>
 
-          {/* Studio glass halo */}
+          {/* Luminous studio aura (warmer full-spectrum tint when Grow Light 10W is ON) */}
           <Circle cx="118" cy="112" r="102" fill="url(#aura)" />
+          {lightOn ? (
+            <Ellipse cx="118" cy="36" rx="54" ry="18" fill="#FCE7F3" opacity="0.34" />
+          ) : null}
 
           {/* Outer lush Pakcoy leaves */}
           <Path
@@ -306,6 +312,7 @@ function getCalloutContent(
     pumpCircOn: boolean;
     pumpDoseOn: boolean;
     fanOn: boolean;
+    lightOn: boolean;
   },
 ): { title: string; subtitle: string; icon: keyof typeof Ionicons.glyphMap } {
   switch (focus) {
@@ -317,8 +324,16 @@ function getCalloutContent(
       };
     case 'circulation':
       return {
-        title: 'Pompa & Kipas',
-        subtitle: data.pumpDoseOn ? 'Dosing Aktif' : data.pumpCircOn ? 'Sirkulasi ON' : data.fanOn ? 'Fan ON' : 'Standby',
+        title: '4 Kanal Relay',
+        subtitle: data.pumpDoseOn
+          ? 'Dosing Aktif'
+          : data.pumpCircOn
+            ? 'Sirkulasi ON'
+            : data.fanOn
+              ? 'Fan ON'
+              : data.lightOn
+                ? 'Grow Light ON'
+                : 'Standby',
         icon: 'sync',
       };
     case 'netpots':

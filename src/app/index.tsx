@@ -18,7 +18,7 @@ const FOCUS_PILLS: {
 }[] = [
   { key: 'canopy', label: 'Kanopi', icon: 'sunny-outline' },
   { key: 'nutrient', label: 'Nutrisi', icon: 'water-outline' },
-  { key: 'circulation', label: 'Sirkulasi', icon: 'sync-outline' },
+  { key: 'circulation', label: 'Aktuator', icon: 'sync-outline' },
   { key: 'netpots', label: '6 Netpot', icon: 'leaf-outline' },
 ];
 
@@ -29,6 +29,7 @@ function clampRatio(val: number, min: number, max: number): number {
 export default function StatusScreen() {
   const insets = useSafeAreaInsets();
   const {
+    activePod,
     telemetry,
     autonomyMode,
     healthScore,
@@ -36,8 +37,13 @@ export default function StatusScreen() {
     cooldownRemaining,
     interlockRemaining,
     emergencyLocked,
+    evaporationAlert,
+    sensorAnomaly,
+    doseDryRunLocked,
     netpots,
-    setQuickSheetOpen,
+    setPodSheetOpen,
+    acknowledgeEvaporationTopUp,
+    resetDryRunLock,
     triggerEmergencyStop,
     clearEmergencyLock,
   } = useFarmCrew();
@@ -45,19 +51,24 @@ export default function StatusScreen() {
   const [activeFocus, setActiveFocus] = useState<HeroFocusKey>('canopy');
 
   const activeActuatorsCount =
-    (telemetry.pumpCircOn ? 1 : 0) + (telemetry.pumpDoseOn ? 1 : 0) + (telemetry.fanOn ? 1 : 0);
+    (telemetry.pumpCircOn ? 1 : 0) +
+    (telemetry.pumpDoseOn ? 1 : 0) +
+    (telemetry.fanOn ? 1 : 0) +
+    (telemetry.lightOn ? 1 : 0);
 
   const ppmOutOfRange =
     telemetry.tdsPpm < PRD_LIMITS.targetPpmMin || telemetry.tdsPpm > PRD_LIMITS.targetPpmMax;
   const tempOutOfRange =
     telemetry.temperature < PRD_LIMITS.targetTempMin ||
     telemetry.temperature > PRD_LIMITS.targetTempMax;
+  const vpdOutOfRange =
+    telemetry.vpdKpa < PRD_LIMITS.vpdMinKpa || telemetry.vpdKpa > PRD_LIMITS.vpdMaxKpa;
 
   const connLabel =
     telemetry.esp32Status === 'online'
       ? 'ESP32 Online'
       : telemetry.esp32Status === 'simulation'
-        ? 'Simulation Mode'
+        ? 'Simulation'
         : 'ESP32 Offline';
 
   const connDotColor =
@@ -70,6 +81,16 @@ export default function StatusScreen() {
   const ppmRatio = clampRatio(telemetry.tdsPpm, 400, 1200);
   const tempRatio = clampRatio(telemetry.temperature, 20, 36);
   const humRatio = clampRatio(telemetry.humidity, 35, 95);
+  const vpdRatio = clampRatio(telemetry.vpdKpa, 0.1, 2.2);
+
+  const vpdStatusText =
+    telemetry.vpdKpa < PRD_LIMITS.vpdMinKpa
+      ? 'Terlalu Lembap (<0.4)'
+      : telemetry.vpdKpa > PRD_LIMITS.vpdMaxKpa
+        ? 'Transpirasi Tinggi (>1.5)'
+        : 'Optimal 0.4–1.5 kPa';
+
+  const isViewer = activePod.role === 'viewer';
 
   const pillTrackContent = (
     <View style={styles.pillTrackInner}>
@@ -112,13 +133,15 @@ export default function StatusScreen() {
             paddingBottom: Math.max(insets.bottom + 106, 120),
           },
         ]}>
-        {/* Header */}
+        {/* Header with Farm Pod Switcher & Pairing */}
         <View style={styles.header}>
           <Pressable
-            onPress={() => setQuickSheetOpen(true)}
+            onPress={() => setPodSheetOpen(true)}
             style={styles.headerTitleArea}>
             <View style={styles.titleRow}>
-              <Text style={styles.tankTitle}>Pakcoy Bak #1</Text>
+              <Text style={styles.tankTitle} numberOfLines={1}>
+                {activePod.name}
+              </Text>
               <Ionicons name="chevron-down" size={18} color={FarmColors.ink} />
             </View>
 
@@ -127,26 +150,42 @@ export default function StatusScreen() {
               <Text style={styles.subtitleText}>{connLabel}</Text>
               <Text style={styles.subtitleDivider}>•</Text>
               <Text style={styles.subtitleMode}>
-                Mode {autonomyMode.charAt(0).toUpperCase() + autonomyMode.slice(1)}
+                {autonomyMode.charAt(0).toUpperCase() + autonomyMode.slice(1)} • {activePod.role.toUpperCase()}
               </Text>
             </View>
           </Pressable>
 
-          <Pressable
-            onPress={() => router.push('/agents')}
-            accessibilityLabel="Lihat persetujuan tertunda dan penalaran agen"
-            style={({ pressed }) => [styles.bellOuter, FarmShadow, pressed && { opacity: 0.78 }]}>
-            <LiquidGlassSurface
-              intensity={76}
-              tintColor="rgba(255, 255, 255, 0.24)"
-              androidFallbackColor="rgba(255, 255, 255, 0.78)"
-              style={styles.bellInner}>
-              <Ionicons name="notifications-outline" size={20} color={FarmColors.ink} />
-            </LiquidGlassSurface>
-            {(pendingApprovals.length > 0 || emergencyLocked) && (
-              <View style={styles.bellBadgeDot} />
-            )}
-          </Pressable>
+          <View style={styles.headerRightActions}>
+            <Pressable
+              onPress={() => setPodSheetOpen(true)}
+              accessibilityLabel="Hubungkan alat ESP32"
+              style={({ pressed }) => [styles.pairPillBtn, FarmShadow, pressed && { opacity: 0.78 }]}>
+              <Ionicons
+                name={activePod.paired ? 'hardware-chip-outline' : 'add'}
+                size={15}
+                color={FarmColors.emeraldDark}
+              />
+              <Text style={styles.pairPillText}>
+                {activePod.paired ? activePod.claimCode : '+ Alat'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push('/agents')}
+              accessibilityLabel="Lihat persetujuan tertunda dan penalaran agen"
+              style={({ pressed }) => [styles.bellOuter, FarmShadow, pressed && { opacity: 0.78 }]}>
+              <LiquidGlassSurface
+                intensity={76}
+                tintColor="rgba(255, 255, 255, 0.24)"
+                androidFallbackColor="rgba(255, 255, 255, 0.78)"
+                style={styles.bellInner}>
+                <Ionicons name="notifications-outline" size={20} color={FarmColors.ink} />
+              </LiquidGlassSurface>
+              {(pendingApprovals.length > 0 || emergencyLocked || evaporationAlert || doseDryRunLocked || sensorAnomaly) && (
+                <View style={styles.bellBadgeDot} />
+              )}
+            </Pressable>
+          </View>
         </View>
 
         {/* Botanical Pakcoy Specimen Hero + Circular Tank Health Gauge */}
@@ -158,6 +197,7 @@ export default function StatusScreen() {
           pumpCircOn={telemetry.pumpCircOn}
           pumpDoseOn={telemetry.pumpDoseOn}
           fanOn={telemetry.fanOn}
+          lightOn={telemetry.lightOn}
           activeFocus={activeFocus}
           emergencyLocked={emergencyLocked}
         />
@@ -172,7 +212,61 @@ export default function StatusScreen() {
           </LiquidGlassSurface>
         </View>
 
-        {/* Pending Approval Banner (PRD Tab 1) */}
+        {/* PRD v2.0 Intelligence Alerts */}
+        {sensorAnomaly ? (
+          <GlassCard variant="danger" style={styles.bannerCard}>
+            <View style={styles.bannerRow}>
+              <View style={styles.dangerIconBox}>
+                <Ionicons name="warning" size={19} color={FarmColors.dotDanger} />
+              </View>
+              <View style={styles.bannerTextWrap}>
+                <Text style={styles.bannerTitle}>Anomali Sensor (Sanity Check)</Text>
+                <Text style={styles.bannerSub}>
+                  TDS 0 ppm / DHT22 invalid. Mandor memblokir eksekusi otomatis.
+                </Text>
+              </View>
+            </View>
+          </GlassCard>
+        ) : null}
+
+        {doseDryRunLocked ? (
+          <GlassCard variant="warning" style={styles.bannerCard}>
+            <View style={styles.bannerRow}>
+              <View style={styles.bannerIconBox}>
+                <Ionicons name="lock-closed" size={18} color={FarmColors.dotWarning} />
+              </View>
+              <View style={styles.bannerTextWrap}>
+                <Text style={styles.bannerTitle}>Pompa 2 Terkunci (Anti Dry-Run)</Text>
+                <Text style={styles.bannerSub}>
+                  2× dosing gagal menaikkan +15 ppm. Cek botol stok AB Mix.
+                </Text>
+              </View>
+              <Pressable onPress={resetDryRunLock} style={styles.bannerActionChip}>
+                <Text style={styles.bannerActionText}>Buka Kunci</Text>
+              </Pressable>
+            </View>
+          </GlassCard>
+        ) : null}
+
+        {evaporationAlert && !sensorAnomaly ? (
+          <GlassCard variant="warning" style={styles.bannerCard}>
+            <View style={styles.bannerRow}>
+              <View style={styles.bannerIconBox}>
+                <Ionicons name="water-outline" size={19} color={FarmColors.dotWarning} />
+              </View>
+              <View style={styles.bannerTextWrap}>
+                <Text style={styles.bannerTitle}>Penguapan Terdeteksi — Top-Up Air</Text>
+                <Text style={styles.bannerSub}>
+                  PPM naik tanpa dosing. Tambahkan air tawar manual ke bak 6,5L.
+                </Text>
+              </View>
+              <Pressable onPress={acknowledgeEvaporationTopUp} style={styles.bannerActionChip}>
+                <Text style={styles.bannerActionText}>Sudah Top-Up</Text>
+              </Pressable>
+            </View>
+          </GlassCard>
+        ) : null}
+
         {pendingApprovals.length > 0 && !emergencyLocked ? (
           <Pressable onPress={() => router.push('/agents')}>
             <GlassCard variant="warning" style={styles.bannerCard}>
@@ -196,7 +290,7 @@ export default function StatusScreen() {
           </Pressable>
         ) : null}
 
-        {/* 2x2 Frosted Glass Bento Grid */}
+        {/* 2x2 Liquid Glass Bento Grid (PRD v2.0 Sec 9.2: TDS, Suhu, Kelembapan, VPD) */}
         <View style={styles.bentoGrid}>
           {/* Card 1: TDS / PPM */}
           <Pressable onPress={() => router.push('/monitoring')} style={styles.bentoCell}>
@@ -211,9 +305,11 @@ export default function StatusScreen() {
                     style={[
                       styles.statusDot,
                       {
-                        backgroundColor: ppmOutOfRange
-                          ? FarmColors.dotWarning
-                          : FarmColors.dotOptimal,
+                        backgroundColor: sensorAnomaly
+                          ? FarmColors.dotDanger
+                          : ppmOutOfRange
+                            ? FarmColors.dotWarning
+                            : FarmColors.dotOptimal,
                       },
                     ]}
                   />
@@ -249,7 +345,7 @@ export default function StatusScreen() {
           </Pressable>
 
           {/* Card 2: Temperature */}
-          <View style={styles.bentoCell}>
+          <Pressable onPress={() => router.push('/monitoring')} style={styles.bentoCell}>
             <GlassCard
               style={[
                 styles.bentoCard,
@@ -296,10 +392,10 @@ export default function StatusScreen() {
                 Target {PRD_LIMITS.targetTempMin}–{PRD_LIMITS.targetTempMax}°C
               </Text>
             </GlassCard>
-          </View>
+          </Pressable>
 
           {/* Card 3: Humidity */}
-          <View style={styles.bentoCell}>
+          <Pressable onPress={() => router.push('/monitoring')} style={styles.bentoCell}>
             <GlassCard style={styles.bentoCard}>
               <View style={styles.cardTopRow}>
                 <View style={styles.cardHeaderRow}>
@@ -329,77 +425,95 @@ export default function StatusScreen() {
               </View>
               <Text style={styles.cardSub}>Sensor DHT22 • Kanopi</Text>
             </GlassCard>
-          </View>
+          </Pressable>
 
-          {/* Card 4: Actuators & Risk Gate Cooldown */}
-          <View style={styles.bentoCell}>
-            <GlassCard
-              style={[
-                styles.bentoCard,
-                activeFocus === 'circulation' && styles.bentoHighlight,
-              ]}>
+          {/* Card 4: Real-Time VPD (PRD v2.0 Sec 6.2 & 9.2) */}
+          <Pressable onPress={() => router.push('/monitoring')} style={styles.bentoCell}>
+            <GlassCard style={styles.bentoCard}>
               <View style={styles.cardTopRow}>
                 <View style={styles.cardHeaderRow}>
                   <View
                     style={[
                       styles.statusDot,
                       {
-                        backgroundColor: emergencyLocked
-                          ? FarmColors.dotDanger
-                          : activeActuatorsCount > 0
-                            ? FarmColors.dotOptimal
-                            : FarmColors.dotNeutral,
+                        backgroundColor: vpdOutOfRange
+                          ? FarmColors.dotWarning
+                          : FarmColors.dotOptimal,
                       },
                     ]}
                   />
-                  <Text style={styles.cardTitle}>Aktuator</Text>
+                  <Text style={styles.cardTitle}>VPD Kanopi</Text>
                 </View>
                 <View style={styles.miniGlassIcon}>
-                  <Ionicons name="hardware-chip" size={13} color={FarmColors.inkSecondary} />
+                  <Ionicons name="leaf" size={13} color={FarmColors.emeraldDeep} />
                 </View>
               </View>
 
               <View style={styles.metricRow}>
-                <Text style={styles.metricValue}>
-                  {emergencyLocked ? '0' : activeActuatorsCount}
-                </Text>
-                <Text style={styles.metricUnit}>/ 3 aktif</Text>
+                <Text style={styles.metricValue}>{telemetry.vpdKpa.toFixed(2)}</Text>
+                <Text style={styles.metricUnit}>kPa</Text>
               </View>
 
-              <View style={styles.actuatorChips}>
-                <Text
+              <View style={styles.rangeTrack}>
+                <View
                   style={[
-                    styles.miniChip,
-                    telemetry.pumpCircOn && styles.miniChipActive,
-                  ]}>
-                  Sirk
-                </Text>
-                <Text
-                  style={[
-                    styles.miniChip,
-                    telemetry.pumpDoseOn && styles.miniChipActive,
-                  ]}>
-                  Dose
-                </Text>
-                <Text
-                  style={[
-                    styles.miniChip,
-                    telemetry.fanOn && styles.miniChipActive,
-                  ]}>
-                  Fan
-                </Text>
+                    styles.rangeFill,
+                    {
+                      width: `${Math.round(vpdRatio * 100)}%`,
+                      backgroundColor: vpdOutOfRange
+                        ? FarmColors.dotWarning
+                        : FarmColors.dotOptimal,
+                    },
+                  ]}
+                />
               </View>
-
               <Text style={styles.cardSub} numberOfLines={1}>
-                {interlockRemaining > 0
-                  ? `Interlock ${interlockRemaining}d`
-                  : cooldownRemaining > 0
-                    ? `Cooldown ${cooldownRemaining}d`
-                    : 'Mandor Gate Siap'}
+                {vpdStatusText}
               </Text>
             </GlassCard>
-          </View>
+          </Pressable>
         </View>
+
+        {/* 4-Channel Actuators Strip (Sirkulasi, Dosing, Fan, Grow Light 10W) */}
+        <GlassCard
+          style={[
+            styles.actuatorStripCard,
+            activeFocus === 'circulation' && styles.bentoHighlight,
+          ]}>
+          <View style={styles.netpotHeader}>
+            <View style={styles.cardHeaderRow}>
+              <View
+                style={[
+                  styles.statusDot,
+                  {
+                    backgroundColor: emergencyLocked
+                      ? FarmColors.dotDanger
+                      : activeActuatorsCount > 0
+                        ? FarmColors.dotOptimal
+                        : FarmColors.dotNeutral,
+                  },
+                ]}
+              />
+              <Text style={styles.cardTitle}>
+                4 Aktuator Relay ({emergencyLocked ? 0 : activeActuatorsCount}/4 aktif)
+              </Text>
+            </View>
+            <Text style={styles.guardStatusMeta}>
+              {interlockRemaining > 0
+                ? `Interlock ${interlockRemaining}d`
+                : cooldownRemaining > 0
+                  ? `Cooldown ${cooldownRemaining}d`
+                  : 'Mandor Siap'}
+            </Text>
+          </View>
+
+          <View style={styles.actuatorRow}>
+            <ActuatorBadge label="Sirkulasi" on={telemetry.pumpCircOn} icon="sync" />
+            <ActuatorBadge label="Dosing" on={telemetry.pumpDoseOn} icon="water" locked={doseDryRunLocked} />
+            <ActuatorBadge label="Fan" on={telemetry.fanOn} icon="snow" />
+            <ActuatorBadge label="Grow Light" on={telemetry.lightOn} icon="sunny" />
+          </View>
+        </GlassCard>
 
         {/* 6 Netpot Pakcoy Strip */}
         <Pressable onPress={() => router.push('/monitoring')}>
@@ -431,25 +545,71 @@ export default function StatusScreen() {
           </GlassCard>
         </Pressable>
 
-        {/* High-Contrast EMERGENCY STOP Bar (PRD FR-06 & Section 5) */}
+        {/* High-Contrast EMERGENCY STOP Bar (PRD FR-06 & Sec 9.2) */}
         {emergencyLocked ? (
           <Pressable
+            disabled={isViewer}
             onPress={clearEmergencyLock}
-            style={({ pressed }) => [styles.recoverButton, FarmShadow, pressed && { opacity: 0.9 }]}>
+            style={({ pressed }) => [
+              styles.recoverButton,
+              FarmShadow,
+              isViewer && { opacity: 0.55 },
+              pressed && { opacity: 0.9 },
+            ]}>
             <Ionicons name="shield-checkmark" size={18} color="#FFFFFF" />
             <Text style={styles.eStopButtonText}>
-              SISTEM TERKUNCI (E-STOP) — KETUK PULIHKAN
+              {isViewer ? 'TERKUNCI (VIEWER READ-ONLY)' : 'SISTEM TERKUNCI (E-STOP) — KETUK PULIHKAN'}
             </Text>
           </Pressable>
         ) : (
           <Pressable
+            disabled={isViewer}
             onPress={triggerEmergencyStop}
-            style={({ pressed }) => [styles.eStopButton, FarmShadow, pressed && { opacity: 0.88 }]}>
+            style={({ pressed }) => [
+              styles.eStopButton,
+              FarmShadow,
+              isViewer && { opacity: 0.55 },
+              pressed && { opacity: 0.88 },
+            ]}>
             <Ionicons name="hand-left" size={18} color="#FFFFFF" />
-            <Text style={styles.eStopButtonText}>EMERGENCY STOP — PUTUS RELAY</Text>
+            <Text style={styles.eStopButtonText}>
+              {isViewer ? 'EMERGENCY STOP (KHUSUS OPERATOR)' : 'EMERGENCY STOP — PUTUS 4 RELAY'}
+            </Text>
           </Pressable>
         )}
       </ScrollView>
+    </View>
+  );
+}
+
+function ActuatorBadge({
+  label,
+  on,
+  icon,
+  locked = false,
+}: {
+  label: string;
+  on: boolean;
+  icon: keyof typeof Ionicons.glyphMap;
+  locked?: boolean;
+}) {
+  return (
+    <View style={[styles.actuatorItem, on && styles.actuatorItemActive, locked && styles.actuatorItemLocked]}>
+      <Ionicons
+        name={locked ? 'lock-closed' : icon}
+        size={14}
+        color={locked ? FarmColors.dotWarning : on ? FarmColors.emeraldDark : FarmColors.inkSecondary}
+      />
+      <Text
+        numberOfLines={1}
+        style={[
+          styles.actuatorItemLabel,
+          on && styles.actuatorItemLabelActive,
+          locked && { color: '#9A3412' },
+        ]}>
+        {label}
+      </Text>
+      <Text style={styles.actuatorStateText}>{locked ? 'LOCK' : on ? 'ON' : 'OFF'}</Text>
     </View>
   );
 }
@@ -472,33 +632,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
   },
   headerTitleArea: {
     flex: 1,
-    gap: 6,
+    gap: 5,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
   },
   tankTitle: {
     fontFamily: FarmFonts.sans,
-    fontSize: 23,
+    fontSize: 21,
     fontWeight: '600',
     color: FarmColors.ink,
-    letterSpacing: -0.5,
+    letterSpacing: -0.4,
+    flexShrink: 1,
   },
   statusGlassChip: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.52)',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.56)',
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.90)',
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: FarmRadius.pill,
   },
@@ -509,7 +670,7 @@ const styles = StyleSheet.create({
   },
   subtitleText: {
     fontFamily: FarmFonts.sans,
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
     color: FarmColors.ink,
   },
@@ -519,15 +680,37 @@ const styles = StyleSheet.create({
     color: FarmColors.inkMuted,
   },
   subtitleMode: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 12,
+    fontFamily: FarmFonts.mono,
+    fontSize: 10.5,
     fontWeight: '600',
     color: FarmColors.inkSecondary,
   },
+  headerRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  pairPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(218, 248, 184, 0.78)',
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    paddingHorizontal: 9,
+    paddingVertical: 8,
+    borderRadius: 13,
+  },
+  pairPillText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
+  },
   bellOuter: {
-    width: 44,
-    height: 44,
-    borderRadius: 15,
+    width: 42,
+    height: 42,
+    borderRadius: 14,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.94)',
@@ -535,14 +718,13 @@ const styles = StyleSheet.create({
   },
   bellInner: {
     flex: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.52)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   bellBadgeDot: {
     position: 'absolute',
-    top: 10,
-    right: 11,
+    top: 9,
+    right: 10,
     width: 8,
     height: 8,
     borderRadius: 4,
@@ -555,9 +737,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.90)',
-  },
-  pillTrackBlur: {
-    backgroundColor: 'rgba(255, 255, 255, 0.44)',
   },
   pillTrackInner: {
     flexDirection: 'row',
@@ -612,6 +791,14 @@ const styles = StyleSheet.create({
     height: 34,
     borderRadius: 10,
     backgroundColor: 'rgba(234, 88, 12, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dangerIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: 'rgba(220, 38, 38, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -700,7 +887,7 @@ const styles = StyleSheet.create({
   },
   metricValue: {
     fontFamily: FarmFonts.mono,
-    fontSize: 28,
+    fontSize: 27,
     fontWeight: '600',
     color: FarmColors.ink,
     fontVariant: ['tabular-nums'],
@@ -723,32 +910,59 @@ const styles = StyleSheet.create({
     height: '100%',
     borderRadius: 2,
   },
-  actuatorChips: {
-    flexDirection: 'row',
-    gap: 4,
-    marginTop: 8,
-  },
-  miniChip: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10,
-    fontWeight: '600',
-    color: FarmColors.inkSecondary,
-    backgroundColor: 'rgba(15, 28, 19, 0.06)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: 'hidden',
-  },
-  miniChipActive: {
-    color: FarmColors.emeraldDark,
-    backgroundColor: 'rgba(125, 209, 36, 0.24)',
-  },
   cardSub: {
     fontFamily: FarmFonts.mono,
     fontSize: 10.5,
     fontWeight: '500',
     color: FarmColors.inkSecondary,
     marginTop: 6,
+  },
+  actuatorStripCard: {
+    marginTop: 2,
+  },
+  guardStatusMeta: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
+  },
+  actuatorRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  actuatorItem: {
+    flex: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    gap: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+  },
+  actuatorItemActive: {
+    backgroundColor: 'rgba(206, 246, 166, 0.70)',
+    borderColor: FarmColors.limeMid,
+  },
+  actuatorItemLocked: {
+    backgroundColor: 'rgba(255, 237, 213, 0.76)',
+    borderColor: FarmColors.dotWarning,
+  },
+  actuatorItemLabel: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: FarmColors.inkSecondary,
+  },
+  actuatorItemLabelActive: {
+    color: FarmColors.emeraldDark,
+  },
+  actuatorStateText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 9.5,
+    fontWeight: '600',
+    color: FarmColors.ink,
   },
   netpotCard: {
     marginTop: 2,

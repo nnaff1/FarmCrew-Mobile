@@ -17,6 +17,7 @@ import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { FloatingDock } from '@/components/farmcrew/floating-dock';
+import { PodPairingSheet } from '@/components/farmcrew/pod-pairing-sheet';
 import { QuickActionSheet } from '@/components/farmcrew/quick-action-sheet';
 import { FarmCrewProvider } from '@/store/farmcrew-store';
 
@@ -72,6 +73,7 @@ export default function RootLayout() {
           </TabList>
         </Tabs>
         <QuickActionSheet />
+        <PodPairingSheet />
       </View>
     </FarmCrewProvider>
   );

@@ -93,11 +93,25 @@ export const PRD_LIMITS = {
   targetPpmMax: 1050,
   targetTempMin: 24,
   targetTempMax: 28,
+  vpdMinKpa: 0.4,
+  vpdMaxKpa: 1.5,
   maxDoseSec: 5,
   cooldownSec: 120,
   interlockCircSec: 15,
-  watchdogSec: 10,
+  watchdogSec: 15,
+  dryRunMinGainPpm: 15,
+  dryRunMaxFailures: 2,
+  sanityMaxStaleMin: 10,
   netpotCount: 6,
   tankDimensions: '26 × 21 × 18 cm',
   tankCapacityLiters: 6.5,
 } as const;
+
+/**
+ * Compute Vapor Pressure Deficit (kPa) from DHT22 temperature (°C) and humidity (%).
+ */
+export function computeVpdKpa(tempC: number, rh: number): number {
+  const svp = 0.61078 * Math.exp((17.27 * tempC) / (tempC + 237.3));
+  const vpd = svp * (1 - rh / 100);
+  return Number(Math.max(0, vpd).toFixed(2));
+}

@@ -96,7 +96,9 @@ function LogItemCard({ item }: { item: ActuatorLog }) {
         ? 'sync-outline'
         : item.target === 'fan'
           ? 'snow-outline'
-          : 'shield-outline';
+          : item.target === 'light'
+            ? 'sunny-outline'
+            : 'shield-outline';
 
   return (
     <GlassCard style={styles.logCard}>

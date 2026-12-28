@@ -12,16 +12,19 @@ const DOSE_OPTIONS = [1, 2, 3, 5, 6] as const;
 
 export function QuickActionSheet() {
   const {
+    activePod,
     quickSheetOpen,
     setQuickSheetOpen,
     runAgentTick,
     triggerManualActuator,
     triggerScenario,
+    simulateDryRunCheck,
     scenario,
     cooldownRemaining,
     interlockRemaining,
     telemetry,
     emergencyLocked,
+    doseDryRunLocked,
     triggerEmergencyStop,
     clearEmergencyLock,
   } = useFarmCrew();
@@ -29,7 +32,9 @@ export function QuickActionSheet() {
   const [doseDuration, setDoseDuration] = useState<number>(2);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const handleManual = (target: 'pump_circ' | 'pump_dose' | 'fan') => {
+  const isViewer = activePod.role === 'viewer';
+
+  const handleManual = (target: 'pump_circ' | 'pump_dose' | 'fan' | 'light') => {
     const res =
       target === 'pump_dose'
         ? triggerManualActuator(target, doseDuration)
@@ -39,15 +44,14 @@ export function QuickActionSheet() {
 
   const handleScenario = (next: SimScenario) => {
     triggerScenario(next);
-    setFeedback({
-      ok: true,
-      text:
-        next === 'normal'
-          ? 'Simulasi: Profil Normal (920 ppm, 26.2°C).'
-          : next === 'nutrient_low'
-            ? 'Simulasi: Nutrient Low (450 ppm) — 4 Agen AI mengevaluasi.'
-            : 'Simulasi: Heatwave (33°C) — 4 Agen AI mengevaluasi.',
-    });
+    const messages: Record<SimScenario, string> = {
+      normal: 'Simulasi: Profil Normal (920 ppm, 26.2°C, VPD 1.09 kPa).',
+      nutrient_low: 'Simulasi: Nutrient Low (450 ppm) — 4 Agen AI mengevaluasi.',
+      heatwave: 'Simulasi: Heatwave (33°C) — 4 Agen AI mengevaluasi.',
+      evaporation: 'Simulasi: Penguapan (1110 ppm, 29.8°C) — Top-Up Air Alert aktif.',
+      sensor_anomaly: 'Simulasi: Anomali Sensor (0 ppm) — Mandor blokir eksekusi.',
+    };
+    setFeedback({ ok: next !== 'sensor_anomaly', text: messages[next] });
   };
 
   const isMandorTest = doseDuration > PRD_LIMITS.maxDoseSec;
@@ -61,7 +65,8 @@ export function QuickActionSheet() {
 
   const cooldownPct = Math.round((cooldownRemaining / PRD_LIMITS.cooldownSec) * 100);
   const interlockPct = Math.round((interlockRemaining / PRD_LIMITS.interlockCircSec) * 100);
-  const doseDisabled = emergencyLocked || (cooldownRemaining > 0 && !isMandorTest);
+  const doseDisabled =
+    isViewer || emergencyLocked || doseDryRunLocked || (cooldownRemaining > 0 && !isMandorTest);
 
   return (
     <Modal
@@ -93,7 +98,9 @@ export function QuickActionSheet() {
               <View style={styles.headerRow}>
                 <View>
                   <Text style={styles.title}>Aksi Cepat & Simulator</Text>
-                  <Text style={styles.subtitle}>Kendali satu tangan + pemicu 4 Agen AI</Text>
+                  <Text style={styles.subtitle}>
+                    {activePod.name} • 4 Kanal Relay & Agen AI
+                  </Text>
                 </View>
                 <Pressable
                   onPress={() => setQuickSheetOpen(false)}
@@ -142,11 +149,11 @@ export function QuickActionSheet() {
                 }}
                 style={({ pressed }) => [styles.monitorShortcutBtn, pressed && { opacity: 0.84 }]}>
                 <Ionicons name="analytics-outline" size={16} color={FarmColors.emeraldDark} />
-                <Text style={styles.monitorShortcutText}>Buka Pakcoy Monitoring (Grafik & AI Insights)</Text>
+                <Text style={styles.monitorShortcutText}>Buka Monitoring Bak #01 (2 Sensor & AI)</Text>
                 <Ionicons name="chevron-forward" size={16} color={FarmColors.emeraldDark} />
               </Pressable>
 
-              {/* #3: Dosing Duration Selector (1d-5d + 6d Mandor Test) & #6: Pre-Action Impact Preview */}
+              {/* #3: Dosing Duration Selector & #6: Pre-Action Impact Preview */}
               <Text style={styles.sectionLabel}>Durasi Dosing & Estimasi Bak 6,5L</Text>
               <View style={styles.durationRow}>
                 {DOSE_OPTIONS.map((sec) => {
@@ -197,8 +204,8 @@ export function QuickActionSheet() {
                 </View>
               </View>
 
-              {/* Manual Timer Controls with live countdown progress */}
-              <Text style={styles.sectionLabel}>Kontrol Manual Ber-Timer (ESP32 Relay)</Text>
+              {/* 4-Channel Manual Controls (2x2 Grid: Sirkulasi, Dosing, Fan, Grow Light 10W) */}
+              <Text style={styles.sectionLabel}>Kontrol Manual 4 Kanal (ESP32)</Text>
               <View style={styles.actionGrid}>
                 <Pressable
                   disabled={doseDisabled}
@@ -210,7 +217,7 @@ export function QuickActionSheet() {
                   ]}>
                   <View style={styles.tileIconBadge}>
                     <Ionicons
-                      name={isMandorTest ? 'shield-outline' : 'water'}
+                      name={doseDryRunLocked ? 'lock-closed' : isMandorTest ? 'shield-outline' : 'water'}
                       size={18}
                       color={FarmColors.dotWarning}
                     />
@@ -219,13 +226,15 @@ export function QuickActionSheet() {
                     {isMandorTest ? `Uji ${doseDuration} dtk` : `Dosing ${doseDuration} dtk`}
                   </Text>
                   <Text style={styles.actionSub}>
-                    {telemetry.pumpDoseOn
-                      ? 'Menetes...'
-                      : cooldownRemaining > 0 && !isMandorTest
-                        ? `Cooldown ${cooldownRemaining}d`
-                        : isMandorTest
-                          ? 'Tes Blokir'
-                          : 'Max 5 dtk'}
+                    {doseDryRunLocked
+                      ? 'Dry-Run Lock'
+                      : telemetry.pumpDoseOn
+                        ? 'Menetes...'
+                        : cooldownRemaining > 0 && !isMandorTest
+                          ? `Cooldown ${cooldownRemaining}d`
+                          : isMandorTest
+                            ? 'Tes Blokir'
+                            : 'Max 5 dtk'}
                   </Text>
                   {cooldownRemaining > 0 ? (
                     <View style={styles.progressTrack}>
@@ -240,9 +249,9 @@ export function QuickActionSheet() {
                 </Pressable>
 
                 <Pressable
-                  disabled={emergencyLocked}
+                  disabled={isViewer || emergencyLocked}
                   onPress={() => handleManual('pump_circ')}
-                  style={[styles.actionTile, emergencyLocked && styles.actionTileDisabled]}>
+                  style={[styles.actionTile, (isViewer || emergencyLocked) && styles.actionTileDisabled]}>
                   <View style={styles.tileIconBadge}>
                     <Ionicons name="sync" size={18} color={FarmColors.dotInfo} />
                   </View>
@@ -267,25 +276,48 @@ export function QuickActionSheet() {
                 </Pressable>
 
                 <Pressable
-                  disabled={emergencyLocked}
+                  disabled={isViewer || emergencyLocked}
                   onPress={() => handleManual('fan')}
-                  style={[styles.actionTile, emergencyLocked && styles.actionTileDisabled]}>
+                  style={[styles.actionTile, (isViewer || emergencyLocked) && styles.actionTileDisabled]}>
                   <View style={styles.tileIconBadge}>
                     <Ionicons name="snow" size={18} color={FarmColors.emeraldDeep} />
                   </View>
-                  <Text style={styles.actionTitle}>Toggle Fan</Text>
+                  <Text style={styles.actionTitle}>Cooling Fan</Text>
                   <Text style={styles.actionSub}>{telemetry.fanOn ? 'Status: ON' : 'Status: OFF'}</Text>
+                </Pressable>
+
+                <Pressable
+                  disabled={isViewer || emergencyLocked}
+                  onPress={() => handleManual('light')}
+                  style={[
+                    styles.actionTile,
+                    telemetry.lightOn && styles.actionTileActiveLight,
+                    (isViewer || emergencyLocked) && styles.actionTileDisabled,
+                  ]}>
+                  <View style={styles.tileIconBadge}>
+                    <Ionicons
+                      name={telemetry.lightOn ? 'sunny' : 'sunny-outline'}
+                      size={18}
+                      color="#D97706"
+                    />
+                  </View>
+                  <Text style={styles.actionTitle}>Grow Light</Text>
+                  <Text style={styles.actionSub}>
+                    {telemetry.lightOn ? '10W: ON' : '10W: OFF'}
+                  </Text>
                 </Pressable>
               </View>
 
-              {/* Scenario Simulator (FR-07) */}
-              <Text style={styles.sectionLabel}>Scenario Simulator (FR-07)</Text>
-              <View style={styles.scenarioRow}>
+              {/* PRD v2.0 Scenario Simulator */}
+              <Text style={styles.sectionLabel}>Scenario Simulator (PRD v2.0)</Text>
+              <View style={styles.scenarioGrid}>
                 {(
                   [
                     { key: 'normal', label: 'Normal', sub: '920 ppm' },
                     { key: 'nutrient_low', label: 'Nutrient Low', sub: '450 ppm' },
                     { key: 'heatwave', label: 'Heatwave', sub: '33°C' },
+                    { key: 'evaporation', label: 'Penguapan', sub: '1110 ppm' },
+                    { key: 'sensor_anomaly', label: 'Anomali', sub: 'TDS 0' },
                   ] as const
                 ).map((item) => {
                   const active = scenario === item.key;
@@ -301,31 +333,42 @@ export function QuickActionSheet() {
                     </Pressable>
                   );
                 })}
+                <Pressable
+                  onPress={() => {
+                    const res = simulateDryRunCheck();
+                    setFeedback({ ok: res.ok, text: res.message });
+                  }}
+                  style={styles.scenarioChip}>
+                  <Text style={styles.scenarioTitle}>Uji Dry-Run</Text>
+                  <Text style={styles.scenarioSub}>Botol Kosong</Text>
+                </Pressable>
               </View>
 
               {/* Emergency Stop / Unlock */}
               {emergencyLocked ? (
                 <Pressable
+                  disabled={isViewer}
                   onPress={() => {
                     clearEmergencyLock();
                     setFeedback({ ok: true, text: 'Kunci Emergency Stop dibuka (mode tetap MANUAL).' });
                   }}
-                  style={styles.unlockBtn}>
+                  style={[styles.unlockBtn, isViewer && { opacity: 0.55 }]}>
                   <Ionicons name="lock-open" size={18} color="#FFFFFF" />
                   <Text style={styles.eStopText}>PULIHKAN SISTEM (MODE MANUAL)</Text>
                 </Pressable>
               ) : (
                 <Pressable
+                  disabled={isViewer}
                   onPress={() => {
                     triggerEmergencyStop();
                     setFeedback({
                       ok: false,
-                      text: 'EMERGENCY STOP: Semua relay diputus & sistem dikunci ke MANUAL.',
+                      text: 'EMERGENCY STOP: Semua 4 relay diputus & sistem dikunci ke MANUAL.',
                     });
                   }}
-                  style={styles.eStopBtn}>
+                  style={[styles.eStopBtn, isViewer && { opacity: 0.55 }]}>
                   <Ionicons name="hand-left" size={18} color="#FFFFFF" />
-                  <Text style={styles.eStopText}>EMERGENCY STOP — PUTUS SEMUA RELAY</Text>
+                  <Text style={styles.eStopText}>EMERGENCY STOP — PUTUS 4 RELAY</Text>
                 </Pressable>
               )}
             </ScrollView>
@@ -374,7 +417,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 32,
-    gap: 12,
+    gap: 11,
   },
   handle: {
     width: 46,
@@ -448,12 +491,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 14,
+    paddingVertical: 13,
   },
   primaryBtnText: {
     fontFamily: FarmFonts.sans,
     color: '#FFFFFF',
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
   },
   monitorShortcutBtn: {
@@ -465,7 +508,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 255, 255, 0.86)',
     borderRadius: FarmRadius.md,
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingVertical: 10,
   },
   monitorShortcutText: {
     flex: 1,
@@ -546,16 +589,21 @@ const styles = StyleSheet.create({
   },
   actionGrid: {
     flexDirection: 'row',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
   actionTile: {
-    flex: 1,
+    width: '48.5%',
     backgroundColor: 'rgba(255, 255, 255, 0.42)',
     borderRadius: FarmRadius.md,
-    padding: 12,
+    padding: 11,
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.86)',
-    gap: 5,
+    gap: 4,
+  },
+  actionTileActiveLight: {
+    backgroundColor: 'rgba(254, 243, 199, 0.62)',
+    borderColor: '#F59E0B',
   },
   actionTileTest: {
     borderColor: 'rgba(234, 88, 12, 0.55)',
@@ -564,9 +612,9 @@ const styles = StyleSheet.create({
     opacity: 0.48,
   },
   tileIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
+    width: 30,
+    height: 30,
+    borderRadius: 9,
     backgroundColor: 'rgba(255, 255, 255, 0.68)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.92)',
@@ -597,16 +645,17 @@ const styles = StyleSheet.create({
     height: '100%',
     borderRadius: 2,
   },
-  scenarioRow: {
+  scenarioGrid: {
     flexDirection: 'row',
-    gap: 8,
+    flexWrap: 'wrap',
+    gap: 7,
   },
   scenarioChip: {
-    flex: 1,
+    width: '31.5%',
     backgroundColor: 'rgba(255, 255, 255, 0.40)',
     borderRadius: FarmRadius.md,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 6,
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.84)',
     alignItems: 'center',
@@ -617,7 +666,7 @@ const styles = StyleSheet.create({
   },
   scenarioTitle: {
     fontFamily: FarmFonts.sans,
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
     color: FarmColors.ink,
   },
@@ -626,7 +675,7 @@ const styles = StyleSheet.create({
   },
   scenarioSub: {
     fontFamily: FarmFonts.mono,
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '600',
     color: FarmColors.inkSecondary,
     marginTop: 2,
