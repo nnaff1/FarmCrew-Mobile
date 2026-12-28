@@ -22,23 +22,33 @@ export function PodPairingSheet() {
   const [newPodName, setNewPodName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<PodRole>('operator');
+  const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const handleClaim = () => {
-    const res = claimDevice(claimInput);
+  const handleClaim = async () => {
+    if (busy) return;
+    setBusy(true);
+    const res = await claimDevice(claimInput);
     setFeedback({ ok: res.ok, text: res.message });
+    setBusy(false);
   };
 
-  const handleCreatePod = () => {
-    createPod(newPodName);
-    setNewPodName('');
-    setFeedback({ ok: true, text: 'Farm Pod baru dibuat dan dipilih.' });
+  const handleCreatePod = async () => {
+    if (busy) return;
+    setBusy(true);
+    const res = await createPod(newPodName);
+    if (res.ok) setNewPodName('');
+    setFeedback({ ok: res.ok, text: res.message });
+    setBusy(false);
   };
 
-  const handleInvite = () => {
-    const res = inviteMember(inviteEmail, inviteRole);
+  const handleInvite = async () => {
+    if (busy) return;
+    setBusy(true);
+    const res = await inviteMember(inviteEmail, inviteRole);
     setFeedback({ ok: res.ok, text: res.message });
     if (res.ok) setInviteEmail('');
+    setBusy(false);
   };
 
   return (
@@ -60,9 +70,12 @@ export function PodPairingSheet() {
               'rgba(255, 255, 255, 0.06)',
               'rgba(255, 255, 255, 0.34)',
             ]}
-            androidFallbackColor="rgba(244, 249, 241, 0.92)">
+            androidFallbackColor="rgba(244, 249, 241, 0.92)"
+            style={styles.sheetGlass}>
             <ScrollView
+              style={styles.sheetScroll}
               bounces={false}
+              nestedScrollEnabled
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.sheetInner}>
               <View style={styles.handle} />
@@ -123,9 +136,9 @@ export function PodPairingSheet() {
                   placeholder="FC-8492"
                   placeholderTextColor={FarmColors.inkMuted}
                   autoCapitalize="characters"
-                  style={[styles.input, { flex: 1 }]}
+                  style={[styles.input, { flex: 1, minWidth: 0 }]}
                 />
-                <Pressable onPress={handleClaim} style={styles.actionBtn}>
+                <Pressable disabled={busy} onPress={() => void handleClaim()} style={styles.actionBtn}>
                   <Text style={styles.actionBtnText}>Klaim Alat</Text>
                 </Pressable>
               </View>
@@ -138,9 +151,9 @@ export function PodPairingSheet() {
                   onChangeText={setNewPodName}
                   placeholder="Nama kebun (mis. Pakcoy Balkon)"
                   placeholderTextColor={FarmColors.inkMuted}
-                  style={[styles.input, { flex: 1 }]}
+                  style={[styles.input, { flex: 1, minWidth: 0 }]}
                 />
-                <Pressable onPress={handleCreatePod} style={styles.secondaryBtn}>
+                <Pressable disabled={busy} onPress={() => void handleCreatePod()} style={styles.secondaryBtn}>
                   <Text style={styles.secondaryBtnText}>Buat</Text>
                 </Pressable>
               </View>
@@ -168,14 +181,14 @@ export function PodPairingSheet() {
                       placeholderTextColor={FarmColors.inkMuted}
                       autoCapitalize="none"
                       keyboardType="email-address"
-                      style={[styles.input, { flex: 1 }]}
+                      style={[styles.input, { flex: 1, minWidth: 0 }]}
                     />
                     <Pressable
                       onPress={() => setInviteRole(inviteRole === 'operator' ? 'viewer' : 'operator')}
                       style={styles.roleToggle}>
                       <Text style={styles.roleToggleText}>{inviteRole.toUpperCase()}</Text>
                     </Pressable>
-                    <Pressable onPress={handleInvite} style={styles.secondaryBtn}>
+                    <Pressable disabled={busy} onPress={() => void handleInvite()} style={styles.secondaryBtn}>
                       <Text style={styles.secondaryBtnText}>Undang</Text>
                     </Pressable>
                   </View>
@@ -205,16 +218,29 @@ const SheetShadow = Platform.select({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
+    minHeight: 0,
     backgroundColor: 'rgba(10, 24, 14, 0.22)',
     justifyContent: 'flex-end',
   },
   sheetOuter: {
     maxHeight: '88%',
+    flexShrink: 1,
+    minHeight: 0,
     borderTopLeftRadius: 34,
     borderTopRightRadius: 34,
     overflow: 'hidden',
     borderWidth: 1.4,
     borderColor: 'rgba(255, 255, 255, 0.90)',
+  },
+  sheetGlass: {
+    flexShrink: 1,
+    minHeight: 0,
+    borderTopLeftRadius: 34,
+    borderTopRightRadius: 34,
+  },
+  sheetScroll: {
+    flexShrink: 1,
+    minHeight: 0,
   },
   sheetInner: {
     paddingHorizontal: 20,

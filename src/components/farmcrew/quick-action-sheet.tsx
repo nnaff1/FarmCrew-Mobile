@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
 import React, { useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
 import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
@@ -11,6 +11,7 @@ import { useFarmCrew } from '@/store/farmcrew-store';
 const DOSE_OPTIONS = [1, 2, 3, 5, 6] as const;
 
 export function QuickActionSheet() {
+  const insets = useSafeAreaInsets();
   const {
     activePod,
     quickSheetOpen,
@@ -74,23 +75,26 @@ export function QuickActionSheet() {
             ]}
             androidFallbackColor="rgba(244, 249, 241, 0.90)"
             style={styles.sheetGlass}>
-            <ScrollView
-              bounces={false}
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={styles.sheetInner}>
+            <View
+              style={[
+                styles.sheetInner,
+                { paddingBottom: Math.max(insets.bottom + 22, 30) },
+              ]}>
               <View style={styles.handle} />
 
               <View style={styles.headerRow}>
-                <View>
+                <View style={styles.headerLeft}>
                   <Text style={styles.title}>Aksi Cepat & Kontrol</Text>
-                  <Text style={styles.subtitle}>
+                  <Text style={styles.subtitle} numberOfLines={1}>
                     {activePod.name} • 4 Kanal Relay & Agen AI
                   </Text>
                 </View>
+
                 <Pressable
                   onPress={() => setQuickSheetOpen(false)}
+                  accessibilityLabel="Tutup Aksi Cepat"
                   style={styles.closeBtn}>
-                  <Ionicons name="close" size={20} color={FarmColors.ink} />
+                  <Ionicons name="close" size={19} color={FarmColors.ink} />
                 </Pressable>
               </View>
 
@@ -98,16 +102,18 @@ export function QuickActionSheet() {
                 <View style={[styles.feedbackPill, !feedback.ok && styles.feedbackPillWarn]}>
                   <Ionicons
                     name={feedback.ok ? 'information-circle' : 'shield-outline'}
-                    size={16}
+                    size={15}
                     color={feedback.ok ? FarmColors.emeraldDark : FarmColors.dotWarning}
                   />
-                  <Text style={[styles.feedbackText, !feedback.ok && styles.feedbackTextWarn]}>
+                  <Text
+                    numberOfLines={2}
+                    style={[styles.feedbackText, !feedback.ok && styles.feedbackTextWarn]}>
                     {feedback.text}
                   </Text>
                 </View>
               ) : null}
 
-              {/* Trigger 4-Agent Tick */}
+              {/* Trigger 4-Agent Cycle */}
               <Pressable
                 onPress={() => {
                   runAgentTick();
@@ -122,75 +128,56 @@ export function QuickActionSheet() {
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.primaryBtn}>
-                  <Ionicons name="sparkles" size={18} color="#FFFFFF" />
-                  <Text style={styles.primaryBtnText}>Jalankan Siklus 4 Agen AI (/agent/tick)</Text>
+                  <Ionicons name="sparkles" size={17} color="#FFFFFF" />
+                  <Text style={styles.primaryBtnText}>Jalankan Siklus 4 Agen AI</Text>
                 </LinearGradient>
               </Pressable>
 
-              <Pressable
-                onPress={() => {
-                  setQuickSheetOpen(false);
-                  router.push('/monitoring');
-                }}
-                style={({ pressed }) => [styles.monitorShortcutBtn, pressed && { opacity: 0.84 }]}>
-                <Ionicons name="analytics-outline" size={16} color={FarmColors.emeraldDark} />
-                <Text style={styles.monitorShortcutText}>Buka Monitoring Bak #01 (2 Sensor & AI)</Text>
-                <Ionicons name="chevron-forward" size={16} color={FarmColors.emeraldDark} />
-              </Pressable>
-
-              {/* #3: Dosing Duration Selector & #6: Pre-Action Impact Preview */}
-              <Text style={styles.sectionLabel}>Durasi Dosing & Estimasi Bak 6,5L</Text>
-              <View style={styles.durationRow}>
-                {DOSE_OPTIONS.map((sec) => {
-                  const active = doseDuration === sec;
-                  const isOverLimit = sec > PRD_LIMITS.maxDoseSec;
-                  return (
-                    <Pressable
-                      key={sec}
-                      onPress={() => setDoseDuration(sec)}
-                      style={[
-                        styles.durationChip,
-                        active && (isOverLimit ? styles.durationChipWarnActive : styles.durationChipActive),
-                      ]}>
-                      <Text
+              {/* Dosing Duration + Inline Preview */}
+              <View style={styles.doseSection}>
+                <View style={styles.durationRow}>
+                  {DOSE_OPTIONS.map((sec) => {
+                    const active = doseDuration === sec;
+                    const isOverLimit = sec > PRD_LIMITS.maxDoseSec;
+                    return (
+                      <Pressable
+                        key={sec}
+                        onPress={() => setDoseDuration(sec)}
                         style={[
-                          styles.durationChipText,
-                          active && (isOverLimit ? styles.durationTextWarn : styles.durationTextActive),
+                          styles.durationChip,
+                          active && (isOverLimit ? styles.durationChipWarnActive : styles.durationChipActive),
                         ]}>
-                        {isOverLimit ? `Uji ${sec}d` : `${sec} dtk`}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <View style={[styles.previewCard, (isMandorTest || projectedOverdose) && styles.previewCardWarn]}>
-                <View style={styles.previewRow}>
-                  <Ionicons
-                    name={isMandorTest || projectedOverdose ? 'alert-circle-outline' : 'flask-outline'}
-                    size={16}
-                    color={isMandorTest || projectedOverdose ? FarmColors.dotWarning : FarmColors.emeraldDark}
-                  />
-                  <Text
-                    style={[
-                      styles.previewText,
-                      (isMandorTest || projectedOverdose) && styles.previewTextWarn,
-                    ]}>
-                    {isMandorTest
-                      ? `Uji Guardrail Mandor: ${doseDuration} dtk > batas keras ${PRD_LIMITS.maxDoseSec} dtk (akan diblokir)`
-                      : `Estimasi: +${estGainPpm} ppm → ~${projectedPpm} ppm (${
-                          projectedOverdose
-                            ? 'Risiko > 1.050 ppm'
-                            : projectedSafe
-                              ? 'Zona Target Ideal'
-                              : 'Masih di bawah 800 ppm'
-                        })`}
-                  </Text>
+                        <Text
+                          style={[
+                            styles.durationChipText,
+                            active && (isOverLimit ? styles.durationTextWarn : styles.durationTextActive),
+                          ]}>
+                          {isOverLimit ? `Uji ${sec}d` : `${sec} dtk`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
+
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.previewLine,
+                    (isMandorTest || projectedOverdose) && styles.previewLineWarn,
+                  ]}>
+                  {isMandorTest
+                    ? `Uji Guardrail Mandor: ${doseDuration} dtk > batas ${PRD_LIMITS.maxDoseSec} dtk (diblokir)`
+                    : `Estimasi dosing: +${estGainPpm} ppm → ~${projectedPpm} ppm • ${
+                        projectedOverdose
+                          ? `Melebihi ${activePod.ppmMax} ppm`
+                          : projectedSafe
+                            ? 'Target Ideal'
+                            : `Di bawah ${activePod.ppmMin} ppm`
+                      }`}
+                </Text>
               </View>
 
-              {/* 4-Channel Manual Controls (2x2 Grid: Sirkulasi, Dosing, Fan, Grow Light 10W) */}
-              <Text style={styles.sectionLabel}>Kontrol Manual 4 Kanal (ESP32)</Text>
+              {/* 4-Channel Manual Controls (Airy 2x2 Grid) */}
               <View style={styles.actionGrid}>
                 <Pressable
                   disabled={doseDisabled}
@@ -200,17 +187,19 @@ export function QuickActionSheet() {
                     isMandorTest && styles.actionTileTest,
                     doseDisabled && styles.actionTileDisabled,
                   ]}>
-                  <View style={styles.tileIconBadge}>
-                    <Ionicons
-                      name={doseDryRunLocked ? 'lock-closed' : isMandorTest ? 'shield-outline' : 'water'}
-                      size={18}
-                      color={FarmColors.dotWarning}
-                    />
+                  <View style={styles.tileTopRow}>
+                    <View style={styles.tileIconBadge}>
+                      <Ionicons
+                        name={doseDryRunLocked ? 'lock-closed' : isMandorTest ? 'shield-outline' : 'water'}
+                        size={16}
+                        color={FarmColors.dotWarning}
+                      />
+                    </View>
+                    <Text style={styles.actionTitle} numberOfLines={1}>
+                      {isMandorTest ? `Uji ${doseDuration} dtk` : `Dosing ${doseDuration} dtk`}
+                    </Text>
                   </View>
-                  <Text style={styles.actionTitle}>
-                    {isMandorTest ? `Uji ${doseDuration} dtk` : `Dosing ${doseDuration} dtk`}
-                  </Text>
-                  <Text style={styles.actionSub}>
+                  <Text style={styles.actionSub} numberOfLines={1}>
                     {doseDryRunLocked
                       ? 'Dry-Run Lock'
                       : telemetry.pumpDoseOn
@@ -237,11 +226,13 @@ export function QuickActionSheet() {
                   disabled={isViewer || emergencyLocked}
                   onPress={() => handleManual('pump_circ')}
                   style={[styles.actionTile, (isViewer || emergencyLocked) && styles.actionTileDisabled]}>
-                  <View style={styles.tileIconBadge}>
-                    <Ionicons name="sync" size={18} color={FarmColors.dotInfo} />
+                  <View style={styles.tileTopRow}>
+                    <View style={styles.tileIconBadge}>
+                      <Ionicons name="sync" size={16} color={FarmColors.dotInfo} />
+                    </View>
+                    <Text style={styles.actionTitle} numberOfLines={1}>Sirkulasi 15d</Text>
                   </View>
-                  <Text style={styles.actionTitle}>Sirkulasi 15 dtk</Text>
-                  <Text style={styles.actionSub}>
+                  <Text style={styles.actionSub} numberOfLines={1}>
                     {interlockRemaining > 0
                       ? `Aktif ${interlockRemaining}d`
                       : telemetry.pumpCircOn
@@ -264,10 +255,12 @@ export function QuickActionSheet() {
                   disabled={isViewer || emergencyLocked}
                   onPress={() => handleManual('fan')}
                   style={[styles.actionTile, (isViewer || emergencyLocked) && styles.actionTileDisabled]}>
-                  <View style={styles.tileIconBadge}>
-                    <Ionicons name="snow" size={18} color={FarmColors.emeraldDeep} />
+                  <View style={styles.tileTopRow}>
+                    <View style={styles.tileIconBadge}>
+                      <Ionicons name="snow" size={16} color={FarmColors.emeraldDeep} />
+                    </View>
+                    <Text style={styles.actionTitle} numberOfLines={1}>Cooling Fan</Text>
                   </View>
-                  <Text style={styles.actionTitle}>Cooling Fan</Text>
                   <Text style={styles.actionSub}>{telemetry.fanOn ? 'Status: ON' : 'Status: OFF'}</Text>
                 </Pressable>
 
@@ -279,14 +272,16 @@ export function QuickActionSheet() {
                     telemetry.lightOn && styles.actionTileActiveLight,
                     (isViewer || emergencyLocked) && styles.actionTileDisabled,
                   ]}>
-                  <View style={styles.tileIconBadge}>
-                    <Ionicons
-                      name={telemetry.lightOn ? 'sunny' : 'sunny-outline'}
-                      size={18}
-                      color="#D97706"
-                    />
+                  <View style={styles.tileTopRow}>
+                    <View style={styles.tileIconBadge}>
+                      <Ionicons
+                        name={telemetry.lightOn ? 'sunny' : 'sunny-outline'}
+                        size={16}
+                        color="#D97706"
+                      />
+                    </View>
+                    <Text style={styles.actionTitle} numberOfLines={1}>Grow Light</Text>
                   </View>
-                  <Text style={styles.actionTitle}>Grow Light</Text>
                   <Text style={styles.actionSub}>
                     {telemetry.lightOn ? '10W: ON' : '10W: OFF'}
                   </Text>
@@ -302,7 +297,7 @@ export function QuickActionSheet() {
                     setFeedback({ ok: true, text: 'Kunci Emergency Stop dibuka (mode tetap MANUAL).' });
                   }}
                   style={[styles.unlockBtn, isViewer && { opacity: 0.55 }]}>
-                  <Ionicons name="lock-open" size={18} color="#FFFFFF" />
+                  <Ionicons name="lock-open" size={16} color="#FFFFFF" />
                   <Text style={styles.eStopText}>PULIHKAN SISTEM (MODE MANUAL)</Text>
                 </Pressable>
               ) : (
@@ -316,11 +311,11 @@ export function QuickActionSheet() {
                     });
                   }}
                   style={[styles.eStopBtn, isViewer && { opacity: 0.55 }]}>
-                  <Ionicons name="hand-left" size={18} color="#FFFFFF" />
+                  <Ionicons name="hand-left" size={16} color="#FFFFFF" />
                   <Text style={styles.eStopText}>EMERGENCY STOP — PUTUS 4 RELAY</Text>
                 </Pressable>
               )}
-            </ScrollView>
+            </View>
           </LiquidGlassSurface>
         </View>
       </View>
@@ -347,11 +342,12 @@ const LiquidSheetShadow = Platform.select({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
+    minHeight: 0,
     backgroundColor: 'rgba(10, 24, 14, 0.20)',
     justifyContent: 'flex-end',
   },
   sheetOuter: {
-    maxHeight: '88%',
+    minHeight: '72%',
     borderTopLeftRadius: 34,
     borderTopRightRadius: 34,
     overflow: 'hidden',
@@ -359,18 +355,20 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 255, 255, 0.90)',
   },
   sheetGlass: {
+    flex: 1,
     borderTopLeftRadius: 34,
     borderTopRightRadius: 34,
   },
   sheetInner: {
+    flex: 1,
+    justifyContent: 'space-between',
     paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 32,
-    gap: 11,
+    paddingTop: 14,
+    gap: 14,
   },
   handle: {
-    width: 46,
-    height: 4.5,
+    width: 44,
+    height: 4,
     borderRadius: 3,
     backgroundColor: 'rgba(15, 28, 19, 0.24)',
     alignSelf: 'center',
@@ -379,6 +377,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
+  },
+  headerLeft: {
+    flex: 1,
+    minWidth: 0,
   },
   title: {
     fontFamily: FarmFonts.sans,
@@ -390,15 +393,15 @@ const styles = StyleSheet.create({
   subtitle: {
     fontFamily: FarmFonts.sans,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '500',
     color: FarmColors.inkSecondary,
     marginTop: 2,
   },
   closeBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(255, 255, 255, 0.46)',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.2,
@@ -412,7 +415,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.88)',
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 8,
     borderRadius: FarmRadius.sm,
   },
   feedbackPillWarn: {
@@ -440,7 +443,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 13,
+    paddingVertical: 15,
   },
   primaryBtnText: {
     fontFamily: FarmFonts.sans,
@@ -448,44 +451,20 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '600',
   },
-  monitorShortcutBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(255, 255, 255, 0.44)',
-    borderWidth: 1.2,
-    borderColor: 'rgba(255, 255, 255, 0.86)',
-    borderRadius: FarmRadius.md,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  monitorShortcutText: {
-    flex: 1,
-    fontFamily: FarmFonts.sans,
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: FarmColors.emeraldDark,
-  },
-  sectionLabel: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: FarmColors.inkSecondary,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginTop: 2,
+  doseSection: {
+    gap: 9,
   },
   durationRow: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 7,
   },
   durationChip: {
     flex: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.42)',
+    backgroundColor: 'rgba(255, 255, 255, 0.44)',
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.86)',
-    borderRadius: 12,
-    paddingVertical: 8,
+    borderRadius: 11,
+    paddingVertical: 10,
     alignItems: 'center',
   },
   durationChipActive: {
@@ -508,47 +487,35 @@ const styles = StyleSheet.create({
   durationTextWarn: {
     color: '#9A3412',
   },
-  previewCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.50)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.88)',
-    borderRadius: FarmRadius.sm,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-  },
-  previewCardWarn: {
-    backgroundColor: 'rgba(255, 243, 224, 0.76)',
-    borderColor: 'rgba(234, 88, 12, 0.34)',
-  },
-  previewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  previewText: {
-    flex: 1,
+  previewLine: {
     fontFamily: FarmFonts.mono,
     fontSize: 11,
     fontWeight: '500',
     color: FarmColors.emeraldDark,
-    lineHeight: 16,
+    textAlign: 'center',
   },
-  previewTextWarn: {
+  previewLineWarn: {
     color: '#9A3412',
   },
   actionGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 10,
   },
   actionTile: {
-    width: '48.5%',
-    backgroundColor: 'rgba(255, 255, 255, 0.42)',
+    width: '48.4%',
+    backgroundColor: 'rgba(255, 255, 255, 0.44)',
     borderRadius: FarmRadius.md,
-    padding: 11,
+    paddingHorizontal: 13,
+    paddingVertical: 15,
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.86)',
-    gap: 4,
+    gap: 6,
+  },
+  tileTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   actionTileActiveLight: {
     backgroundColor: 'rgba(254, 243, 199, 0.62)',
@@ -561,27 +528,29 @@ const styles = StyleSheet.create({
     opacity: 0.48,
   },
   tileIconBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
-    backgroundColor: 'rgba(255, 255, 255, 0.68)',
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.92)',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   actionTitle: {
+    flex: 1,
     fontFamily: FarmFonts.sans,
     fontSize: 13,
     fontWeight: '600',
     color: FarmColors.ink,
-    marginTop: 2,
   },
   actionSub: {
     fontFamily: FarmFonts.mono,
     fontSize: 10.5,
     fontWeight: '500',
     color: FarmColors.inkSecondary,
+    paddingLeft: 36,
   },
   progressTrack: {
     height: 3.5,
@@ -600,7 +569,7 @@ const styles = StyleSheet.create({
     borderRadius: FarmRadius.pill,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.44)',
-    paddingVertical: 14,
+    paddingVertical: 15,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -612,7 +581,7 @@ const styles = StyleSheet.create({
     borderRadius: FarmRadius.pill,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.44)',
-    paddingVertical: 14,
+    paddingVertical: 15,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

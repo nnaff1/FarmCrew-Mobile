@@ -1,6 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { computeVpdKpa, PRD_LIMITS } from '@/constants/farmcrew-theme';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+
+export type CloudSyncState = 'disabled' | 'guest' | 'synced' | 'needs_schema';
 
 export type Esp32Connection = 'online' | 'offline';
 export type AutonomyMode = 'manual' | 'strict' | 'balanced';
@@ -124,6 +127,8 @@ export interface ActuatorLog {
 
 interface FarmCrewContextValue {
   user: UserAccount;
+  cloudSyncState: CloudSyncState;
+  cloudSyncNote: string | null;
   pods: FarmPod[];
   activePod: FarmPod;
   telemetry: TelemetryState;
@@ -151,18 +156,23 @@ interface FarmCrewContextValue {
   setAutonomyMode: (mode: AutonomyMode) => void;
   setServerUrl: (url: string) => void;
   switchPod: (podId: string) => void;
-  createPod: (name: string) => void;
+  createPod: (name: string) => Promise<{ ok: boolean; message: string }>;
   updatePodConfig: (config: {
     ppmMin: number;
     ppmMax: number;
     tempMax: number;
     tdsCalFactor: number;
   }) => { ok: boolean; message: string };
-  claimDevice: (claimCode: string) => { ok: boolean; message: string };
-  inviteMember: (email: string, role: PodRole) => { ok: boolean; message: string };
-  signInDemo: (email: string, fullName: string) => void;
-  registerDemo: (email: string, fullName: string) => void;
-  signOut: () => void;
+  claimDevice: (claimCode: string) => Promise<{ ok: boolean; message: string }>;
+  inviteMember: (email: string, role: PodRole) => Promise<{ ok: boolean; message: string }>;
+  signInWithSupabase: (email: string, password: string) => Promise<{ ok: boolean; message: string }>;
+  registerWithSupabase: (
+    email: string,
+    password: string,
+    fullName: string,
+  ) => Promise<{ ok: boolean; message: string }>;
+  signOut: () => Promise<void>;
+  refreshCloudData: () => Promise<void>;
   runAgentTick: () => void;
   approveCommand: (id: string) => void;
   rejectCommand: (id: string) => void;
@@ -177,6 +187,12 @@ interface FarmCrewContextValue {
 }
 
 const FarmCrewContext = createContext<FarmCrewContextValue | null>(null);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value: string): boolean {
+  return UUID_RE.test(value);
+}
 
 function formatTime(date = new Date()): string {
   return date.toLocaleTimeString('id-ID', {
@@ -455,8 +471,16 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     id: 'usr-01',
     email: 'affan@farmcrew.id',
     fullName: 'Affan',
-    authenticated: true,
+    authenticated: !isSupabaseConfigured,
   });
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(
+    isSupabaseConfigured ? 'guest' : 'disabled',
+  );
+  const [cloudSyncNote, setCloudSyncNote] = useState<string | null>(
+    isSupabaseConfigured
+      ? 'Masuk dengan akun Supabase untuk menyinkronkan kebun & histori.'
+      : null,
+  );
   const [pods, setPods] = useState<FarmPod[]>(INITIAL_PODS);
   const [activePodId, setActivePodId] = useState<string>('pod-01');
 
@@ -499,16 +523,362 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     [activePodId, pods],
   );
 
-  const pushLog = useCallback((entry: Omit<ActuatorLog, 'id' | 'timestamp'>) => {
-    setLogs((prev) => [
-      {
-        ...entry,
-        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        timestamp: formatTime(),
-      },
-      ...prev,
-    ].slice(0, 20));
+  const cloudWritable = Boolean(
+    supabase && user.authenticated && cloudSyncState === 'synced' && isUuid(activePodId),
+  );
+
+  const loadPodRecords = useCallback(async (podId: string) => {
+    if (!supabase || !isUuid(podId)) return;
+
+    const [telemetryRes, agentRes, cmdRes] = await Promise.all([
+      supabase
+        .from('telemetry_logs')
+        .select('*')
+        .eq('pod_id', podId)
+        .order('recorded_at', { ascending: false })
+        .limit(32),
+      supabase
+        .from('agent_runs')
+        .select('*')
+        .eq('pod_id', podId)
+        .order('created_at', { ascending: false })
+        .limit(20),
+      supabase
+        .from('actuator_commands')
+        .select('*')
+        .eq('pod_id', podId)
+        .order('created_at', { ascending: false })
+        .limit(20),
+    ]);
+
+    if (!telemetryRes.error && telemetryRes.data && telemetryRes.data.length > 0) {
+      const ordered = [...telemetryRes.data].reverse();
+      const latest = ordered[ordered.length - 1];
+      const latestAct = (latest.actuators_json ?? {}) as Record<string, boolean>;
+      setTelemetry((prev) => ({
+        ...prev,
+        tdsPpm: Number(latest.tds_ppm ?? prev.tdsPpm),
+        temperature: Number(latest.temperature_c ?? prev.temperature),
+        humidity: Number(latest.humidity_pct ?? prev.humidity),
+        vpdKpa: Number(latest.vpd_kpa ?? prev.vpdKpa),
+        pumpCircOn: Boolean(latestAct.pump_circ),
+        pumpDoseOn: Boolean(latestAct.pump_dose),
+        fanOn: Boolean(latestAct.fan),
+        lightOn: latestAct.light !== undefined ? Boolean(latestAct.light) : prev.lightOn,
+        updatedAt: formatTime(new Date(latest.recorded_at)),
+      }));
+      setTelemetryHistory(
+        ordered.map((row) => {
+          const act = (row.actuators_json ?? {}) as Record<string, boolean>;
+          const tdsPpm = Number(row.tds_ppm ?? 900);
+          const temperature = Number(row.temperature_c ?? 26);
+          const humidity = Number(row.humidity_pct ?? 68);
+          const vpdKpa = Number(row.vpd_kpa ?? computeVpdKpa(temperature, humidity));
+          const rowState: TelemetryState = {
+            tdsPpm,
+            temperature,
+            humidity,
+            vpdKpa,
+            pumpCircOn: Boolean(act.pump_circ),
+            pumpDoseOn: Boolean(act.pump_dose),
+            fanOn: Boolean(act.fan),
+            lightOn: Boolean(act.light),
+            esp32Status: 'online',
+            source: 'hardware',
+            updatedAt: formatTime(new Date(row.recorded_at)),
+          };
+          return {
+            id: String(row.id),
+            timestamp: rowState.updatedAt,
+            tdsPpm,
+            temperature,
+            humidity,
+            vpdKpa,
+            pumpCircOn: rowState.pumpCircOn,
+            pumpDoseOn: rowState.pumpDoseOn,
+            fanOn: rowState.fanOn,
+            lightOn: rowState.lightOn,
+            healthScore: computeHealthScore(rowState, false, tdsPpm <= 0),
+            inTarget:
+              tdsPpm >= PRD_LIMITS.targetPpmMin &&
+              tdsPpm <= PRD_LIMITS.targetPpmMax &&
+              temperature >= PRD_LIMITS.targetTempMin &&
+              temperature <= PRD_LIMITS.targetTempMax,
+          };
+        }),
+      );
+    }
+
+    if (!agentRes.error && agentRes.data && agentRes.data.length > 0) {
+      const mappedRuns: AgentRunRecord[] = agentRes.data.map((row) => {
+        const obs = (row.observer_json ?? {}) as Record<string, string>;
+        const agro = (row.agronomist_json ?? {}) as Record<string, string>;
+        const op = (row.operator_json ?? {}) as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          timestamp: formatTime(new Date(row.created_at)),
+          observerSummary: String(obs.summary ?? 'Data telemetri diterima.'),
+          agronomistPlan: String(agro.plan ?? 'Evaluasi agronomi tersinkron.'),
+          proposedTool:
+            (op.tool as AgentRunRecord['proposedTool']) ?? 'none',
+          proposedDurationSec: Number(op.duration_sec ?? 0),
+          mandorVerdict:
+            (row.mandor_verdict as AgentRunRecord['mandorVerdict']) ?? 'noop',
+          blockReason: row.block_reason ? String(row.block_reason) : undefined,
+        };
+      });
+      setAgentHistory(mappedRuns);
+      setLatestAgentRun(mappedRuns[0]);
+    }
+
+    if (!cmdRes.error && cmdRes.data && cmdRes.data.length > 0) {
+      const mappedLogs: ActuatorLog[] = cmdRes.data.map((row) => {
+        const args = (row.args_json ?? {}) as Record<string, unknown>;
+        const rawStatus = String(row.status ?? 'executed');
+        const status: CommandStatus =
+          rawStatus === 'pending_approval'
+            ? 'pending'
+            : rawStatus === 'approved' ||
+                rawStatus === 'rejected' ||
+                rawStatus === 'blocked'
+              ? rawStatus
+              : 'executed';
+        return {
+          id: String(row.id),
+          timestamp: formatTime(new Date(row.created_at)),
+          target: (row.tool_name as ActuatorTarget) ?? 'all',
+          label: String(args.label ?? row.tool_name ?? 'Aktuator'),
+          durationSec: Number(args.duration_sec ?? 0),
+          triggeredBy: (row.source as TriggerSource) ?? 'user',
+          status,
+          note: String(row.note ?? ''),
+        };
+      });
+      setLogs(mappedLogs);
+    }
   }, []);
+
+  const syncFromSupabase = useCallback(
+    async (authUser: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
+      if (!supabase) return;
+
+      const userEmail = (authUser.email ?? 'petani@farmcrew.id').toLowerCase();
+      const userName = String(
+        authUser.user_metadata?.full_name ?? (userEmail.split('@')[0] || 'Operator'),
+      );
+
+      setUser({
+        id: authUser.id,
+        email: userEmail,
+        fullName: userName,
+        authenticated: true,
+      });
+
+      const { data: podRows, error: podsErr } = await supabase
+        .from('farm_pods')
+        .select(
+          'id, owner_id, name, crop_type, autonomy_mode, ppm_min, ppm_max, temp_max, tds_cal_factor, pod_members(id, email, role), devices(device_uid, claim_code, status)',
+        )
+        .order('created_at', { ascending: true });
+
+      if (podsErr) {
+        const missingTable =
+          podsErr.code === 'PGRST205' ||
+          podsErr.code === '42P01' ||
+          podsErr.message.includes('schema cache');
+        if (missingTable) {
+          setCloudSyncState('needs_schema');
+          setCloudSyncNote(
+            'Akun Supabase login! Jalankan supabase/schema.sql di SQL Editor Supabase agar database aktif.',
+          );
+        } else {
+          setCloudSyncState('needs_schema');
+          setCloudSyncNote(`Sinkronisasi Supabase tertunda: ${podsErr.message}`);
+        }
+        return;
+      }
+
+      let finalRows = podRows ?? [];
+      if (finalRows.length === 0) {
+        const { data: createdPod } = await supabase
+          .from('farm_pods')
+          .insert({
+            owner_id: authUser.id,
+            name: 'Pakcoy Pod #01',
+            crop_type: 'Pakcoy • Wick 6 Lubang (6.5L)',
+            autonomy_mode: 'strict',
+          })
+          .select(
+            'id, owner_id, name, crop_type, autonomy_mode, ppm_min, ppm_max, temp_max, tds_cal_factor',
+          )
+          .single();
+
+        if (createdPod) {
+          await supabase.from('pod_members').upsert(
+            {
+              pod_id: createdPod.id,
+              user_id: authUser.id,
+              email: userEmail,
+              role: 'owner',
+            },
+            { onConflict: 'pod_id,email' },
+          );
+          finalRows = [{ ...createdPod, pod_members: [{ id: authUser.id, email: userEmail, role: 'owner' }], devices: [] }];
+        }
+      }
+
+      if (finalRows.length > 0) {
+        const mappedPods: FarmPod[] = finalRows.map((row) => {
+          const membersRaw = Array.isArray(row.pod_members) ? row.pod_members : [];
+          const devicesRaw = Array.isArray(row.devices) ? row.devices : [];
+          const linkedDevice = devicesRaw[0] as
+            | { device_uid?: string; claim_code?: string; status?: string }
+            | undefined;
+
+          const members: PodMember[] = membersRaw.map((m: { id: string; email: string; role: string }) => ({
+            id: String(m.id),
+            email: String(m.email),
+            role: (m.role as PodRole) ?? 'viewer',
+          }));
+          const myMember = members.find((m) => m.email.toLowerCase() === userEmail);
+          const myRole: PodRole =
+            row.owner_id === authUser.id ? 'owner' : myMember?.role ?? 'operator';
+
+          return {
+            id: String(row.id),
+            name: String(row.name),
+            cropType: String(row.crop_type ?? 'Pakcoy • Wick 6 Lubang (6.5L)'),
+            deviceUid: linkedDevice?.device_uid ? String(linkedDevice.device_uid) : null,
+            claimCode: linkedDevice?.claim_code ? String(linkedDevice.claim_code) : null,
+            paired: Boolean(linkedDevice?.claim_code),
+            role: myRole,
+            ppmMin: Number(row.ppm_min ?? PRD_LIMITS.targetPpmMin),
+            ppmMax: Number(row.ppm_max ?? PRD_LIMITS.targetPpmMax),
+            tempMax: Number(row.temp_max ?? PRD_LIMITS.targetTempMax),
+            tdsCalFactor: Number(row.tds_cal_factor ?? 1.0),
+            members: members.length > 0 ? members : [{ id: authUser.id, email: userEmail, role: myRole }],
+          };
+        });
+
+        setPods(mappedPods);
+        const chosen = mappedPods.find((p) => p.id === activePodId) ?? mappedPods[0];
+        setActivePodId(chosen.id);
+        const chosenRaw = finalRows.find((r) => String(r.id) === chosen.id);
+        if (chosenRaw?.autonomy_mode) {
+          setAutonomyModeState(chosenRaw.autonomy_mode as AutonomyMode);
+        }
+        setCloudSyncState('synced');
+        setCloudSyncNote(`Tersinkron ke Supabase (${mappedPods.length} pod).`);
+        await loadPodRecords(chosen.id);
+      } else {
+        setCloudSyncState('synced');
+        setCloudSyncNote('Terhubung ke Supabase.');
+      }
+    },
+    [activePodId, loadPodRecords],
+  );
+
+  const refreshCloudData = useCallback(async () => {
+    if (!supabase) return;
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.user) {
+      await syncFromSupabase(data.session.user);
+    }
+  }, [syncFromSupabase]);
+
+  // Listen to Supabase Auth session & keep Realtime synced
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      if (data.session?.user) {
+        syncFromSupabase(data.session.user);
+      }
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      if (session?.user) {
+        syncFromSupabase(session.user);
+      } else {
+        setUser({
+          id: 'usr-01',
+          email: 'affan@farmcrew.id',
+          fullName: 'Affan',
+          authenticated: false,
+        });
+        setPods(INITIAL_PODS);
+        setActivePodId('pod-01');
+        setCloudSyncState('guest');
+        setCloudSyncNote('Masuk dengan akun Supabase untuk menyinkronkan kebun & histori.');
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [syncFromSupabase]);
+
+  useEffect(() => {
+    if (!supabase || cloudSyncState !== 'synced' || !isUuid(activePodId)) return;
+
+    const channel = supabase
+      .channel(`farmcrew-pod-${activePodId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'telemetry_logs', filter: `pod_id=eq.${activePodId}` },
+        () => {
+          loadPodRecords(activePodId);
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'agent_runs', filter: `pod_id=eq.${activePodId}` },
+        () => {
+          loadPodRecords(activePodId);
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'actuator_commands', filter: `pod_id=eq.${activePodId}` },
+        () => {
+          loadPodRecords(activePodId);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      supabase?.removeChannel(channel);
+    };
+  }, [activePodId, cloudSyncState, loadPodRecords]);
+
+  const pushLog = useCallback(
+    (entry: Omit<ActuatorLog, 'id' | 'timestamp'>) => {
+      setLogs((prev) => [
+        {
+          ...entry,
+          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: formatTime(),
+        },
+        ...prev,
+      ].slice(0, 20));
+
+      if (cloudWritable && supabase) {
+        void supabase.from('actuator_commands').insert({
+          pod_id: activePodId,
+          tool_name: entry.target,
+          args_json: { duration_sec: entry.durationSec, label: entry.label },
+          source: entry.triggeredBy,
+          status: entry.status === 'pending' ? 'pending_approval' : entry.status,
+          note: entry.note,
+        });
+      }
+    },
+    [activePodId, cloudWritable],
+  );
 
   const executeDoseWithInterlock = useCallback(
     (
@@ -670,6 +1040,12 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         setEmergencyLocked(false);
       }
       setAutonomyModeState(mode);
+      if (cloudWritable && supabase) {
+        void supabase
+          .from('farm_pods')
+          .update({ autonomy_mode: mode })
+          .eq('id', activePodId);
+      }
       pushLog({
         target: 'all',
         label: 'Konfigurasi Pod',
@@ -679,13 +1055,27 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         note: `Mode otonomi ${activePod.name} diubah ke ${mode.toUpperCase()}`,
       });
     },
-    [activePod.name, activePod.role, emergencyLocked, pushLog],
+    [activePod.name, activePod.role, activePodId, cloudWritable, emergencyLocked, pushLog],
   );
 
-  const recordAgentRun = useCallback((run: AgentRunRecord) => {
-    setLatestAgentRun(run);
-    setAgentHistory((prev) => [run, ...prev].slice(0, 30));
-  }, []);
+  const recordAgentRun = useCallback(
+    (run: AgentRunRecord) => {
+      setLatestAgentRun(run);
+      setAgentHistory((prev) => [run, ...prev].slice(0, 30));
+      if (cloudWritable && supabase) {
+        void supabase.from('agent_runs').insert({
+          pod_id: activePodId,
+          trigger_type: 'manual',
+          observer_json: { summary: run.observerSummary },
+          agronomist_json: { plan: run.agronomistPlan },
+          operator_json: { tool: run.proposedTool, duration_sec: run.proposedDurationSec },
+          mandor_verdict: run.mandorVerdict,
+          block_reason: run.blockReason ?? null,
+        });
+      }
+    },
+    [activePodId, cloudWritable],
+  );
 
   const runAgentEvaluation = useCallback(
     (
@@ -1168,14 +1558,54 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     });
   }, [activePod.role, pushLog]);
 
-  const switchPod = useCallback((podId: string) => {
-    setActivePodId(podId);
-    setPodSheetOpen(false);
-  }, []);
+  const switchPod = useCallback(
+    (podId: string) => {
+      setActivePodId(podId);
+      setPodSheetOpen(false);
+      if (cloudSyncState === 'synced' && isUuid(podId)) {
+        void loadPodRecords(podId);
+      }
+    },
+    [cloudSyncState, loadPodRecords],
+  );
 
   const createPod = useCallback(
-    (name: string) => {
+    async (name: string): Promise<{ ok: boolean; message: string }> => {
       const cleanName = name.trim() || `Pakcoy Pod #0${pods.length + 1}`;
+      if (supabase && user.authenticated && cloudSyncState === 'synced') {
+        const { data, error } = await supabase
+          .from('farm_pods')
+          .insert({
+            owner_id: user.id,
+            name: cleanName,
+            crop_type: 'Pakcoy • Wick 6 Lubang (6.5L)',
+            autonomy_mode: 'strict',
+          })
+          .select('id')
+          .single();
+
+        if (error || !data) {
+          return {
+            ok: false,
+            message: error?.message ?? 'Gagal membuat Farm Pod di Supabase.',
+          };
+        }
+
+        await supabase.from('pod_members').upsert(
+          {
+            pod_id: data.id,
+            user_id: user.id,
+            email: user.email,
+            role: 'owner',
+          },
+          { onConflict: 'pod_id,email' },
+        );
+
+        await refreshCloudData();
+        setActivePodId(String(data.id));
+        return { ok: true, message: `${cleanName} tersimpan ke Supabase.` };
+      }
+
       const newPod: FarmPod = {
         id: `pod-${Date.now()}`,
         name: cleanName,
@@ -1192,8 +1622,9 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       };
       setPods((prev) => [...prev, newPod]);
       setActivePodId(newPod.id);
+      return { ok: true, message: `${cleanName} dibuat (lokal).` };
     },
-    [pods.length, user.email],
+    [cloudSyncState, pods.length, refreshCloudData, user.authenticated, user.email, user.id],
   );
 
   const updatePodConfig = useCallback(
@@ -1228,6 +1659,17 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         tdsPpm: clamp(Math.round((prev.tdsPpm / prevCal) * tdsCalFactor), 0, 1500),
         updatedAt: formatTime(),
       }));
+      if (cloudWritable && supabase) {
+        void supabase
+          .from('farm_pods')
+          .update({
+            ppm_min: ppmMin,
+            ppm_max: ppmMax,
+            temp_max: tempMax,
+            tds_cal_factor: tdsCalFactor,
+          })
+          .eq('id', activePodId);
+      }
       pushLog({
         target: 'all',
         label: 'Kalibrasi & Agronomi',
@@ -1238,27 +1680,50 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true, message: 'Konfigurasi target & kalibrasi TDS berhasil disimpan.' };
     },
-    [activePod.name, activePod.role, activePod.tdsCalFactor, activePodId, pushLog],
+    [activePod.name, activePod.role, activePod.tdsCalFactor, activePodId, cloudWritable, pushLog],
   );
 
   const claimDevice = useCallback(
-    (claimCode: string): { ok: boolean; message: string } => {
+    async (claimCode: string): Promise<{ ok: boolean; message: string }> => {
       const normalized = claimCode.trim().toUpperCase();
       if (!/^FC-[A-Z0-9]{4}$/.test(normalized)) {
         return { ok: false, message: 'Format kode klaim harus FC-XXXX (contoh: FC-8492).' };
       }
-      setPods((prev) =>
-        prev.map((pod) =>
-          pod.id === activePodId
-            ? {
-                ...pod,
-                paired: true,
-                claimCode: normalized,
-                deviceUid: `ESP32-${normalized.slice(3)}`,
-              }
-            : pod,
-        ),
-      );
+      if (cloudWritable && supabase) {
+        const { data, error } = await supabase.rpc('claim_device_for_pod', {
+          target_pod_id: activePodId,
+          input_claim_code: normalized,
+        });
+        if (error) {
+          return { ok: false, message: error.message };
+        }
+        const row = Array.isArray(data) ? data[0] : null;
+        setPods((prev) =>
+          prev.map((pod) =>
+            pod.id === activePodId
+              ? {
+                  ...pod,
+                  paired: true,
+                  claimCode: row?.claim_code ?? normalized,
+                  deviceUid: row?.device_uid ?? `ESP32-${normalized.slice(3)}`,
+                }
+              : pod,
+          ),
+        );
+      } else {
+        setPods((prev) =>
+          prev.map((pod) =>
+            pod.id === activePodId
+              ? {
+                  ...pod,
+                  paired: true,
+                  claimCode: normalized,
+                  deviceUid: `ESP32-${normalized.slice(3)}`,
+                }
+              : pod,
+          ),
+        );
+      }
       pushLog({
         target: 'all',
         label: 'Device Pairing',
@@ -1269,14 +1734,27 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true, message: `Alat ${normalized} tertaut ke ${activePod.name}.` };
     },
-    [activePod.name, activePodId, pushLog],
+    [activePod.name, activePodId, cloudWritable, pushLog],
   );
 
   const inviteMember = useCallback(
-    (email: string, role: PodRole): { ok: boolean; message: string } => {
+    async (email: string, role: PodRole): Promise<{ ok: boolean; message: string }> => {
       const cleanEmail = email.trim().toLowerCase();
       if (!cleanEmail.includes('@')) {
         return { ok: false, message: 'Masukkan alamat email yang valid.' };
+      }
+      if (cloudWritable && supabase) {
+        const { error } = await supabase.from('pod_members').upsert(
+          {
+            pod_id: activePodId,
+            email: cleanEmail,
+            role,
+          },
+          { onConflict: 'pod_id,email' },
+        );
+        if (error) {
+          return { ok: false, message: error.message };
+        }
       }
       setPods((prev) =>
         prev.map((pod) =>
@@ -1293,31 +1771,95 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       );
       return { ok: true, message: `${cleanEmail} diundang sebagai ${role.toUpperCase()}.` };
     },
-    [activePodId],
+    [activePodId, cloudWritable],
   );
 
-  const signInDemo = useCallback((email: string, fullName: string) => {
-    setUser({
-      id: `usr-${Date.now()}`,
-      email: email.trim() || 'affan@farmcrew.id',
-      fullName: fullName.trim() || 'Operator FarmCrew',
-      authenticated: true,
-    });
-  }, []);
+  const signInWithSupabase = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; message: string }> => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail.includes('@')) {
+        return { ok: false, message: 'Masukkan alamat email yang valid.' };
+      }
+      if (password.length < 6) {
+        return { ok: false, message: 'Password minimal 6 karakter.' };
+      }
+      if (!supabase) {
+        setUser({
+          id: `usr-${Date.now()}`,
+          email: cleanEmail,
+          fullName: cleanEmail.split('@')[0] || 'Operator FarmCrew',
+          authenticated: true,
+        });
+        return { ok: true, message: 'Masuk dalam mode lokal.' };
+      }
 
-  const registerDemo = useCallback((email: string, fullName: string) => {
-    const cleanEmail = email.trim().toLowerCase() || 'petani@farmcrew.id';
-    const cleanName = fullName.trim() || cleanEmail.split('@')[0] || 'Petani Baru';
-    setUser({
-      id: `usr-${Date.now()}`,
-      email: cleanEmail,
-      fullName: cleanName,
-      authenticated: true,
-    });
-  }, []);
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error) {
+        return { ok: false, message: error.message };
+      }
+      if (data.user) {
+        await syncFromSupabase(data.user);
+      }
+      return { ok: true, message: 'Berhasil masuk ke akun Supabase.' };
+    },
+    [syncFromSupabase],
+  );
 
-  const signOut = useCallback(() => {
+  const registerWithSupabase = useCallback(
+    async (
+      email: string,
+      password: string,
+      fullName: string,
+    ): Promise<{ ok: boolean; message: string }> => {
+      const cleanEmail = email.trim().toLowerCase();
+      const cleanName = fullName.trim() || cleanEmail.split('@')[0] || 'Petani Baru';
+      if (!cleanEmail.includes('@')) {
+        return { ok: false, message: 'Masukkan alamat email yang valid.' };
+      }
+      if (password.length < 8) {
+        return { ok: false, message: 'Password minimal 8 karakter.' };
+      }
+      if (!supabase) {
+        setUser({
+          id: `usr-${Date.now()}`,
+          email: cleanEmail,
+          fullName: cleanName,
+          authenticated: true,
+        });
+        return { ok: true, message: 'Akun dibuat dalam mode lokal.' };
+      }
+
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: { full_name: cleanName },
+        },
+      });
+      if (error) {
+        return { ok: false, message: error.message };
+      }
+      if (data.session?.user) {
+        await syncFromSupabase(data.session.user);
+        return { ok: true, message: 'Akun Supabase aktif dan langsung tersinkron.' };
+      }
+      return {
+        ok: true,
+        message: 'Pendaftaran berhasil! Cek email kamu untuk konfirmasi lalu login.',
+      };
+    },
+    [syncFromSupabase],
+  );
+
+  const signOut = useCallback(async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
     setUser((prev) => ({ ...prev, authenticated: false }));
+    setCloudSyncState(isSupabaseConfigured ? 'guest' : 'disabled');
   }, []);
 
   const healthScore = useMemo(
@@ -1401,6 +1943,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
 
   const value: FarmCrewContextValue = {
     user,
+    cloudSyncState,
+    cloudSyncNote,
     pods,
     activePod,
     telemetry,
@@ -1432,9 +1976,10 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     updatePodConfig,
     claimDevice,
     inviteMember,
-    signInDemo,
-    registerDemo,
+    signInWithSupabase,
+    registerWithSupabase,
     signOut,
+    refreshCloudData,
     runAgentTick,
     approveCommand,
     rejectCommand,

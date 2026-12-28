@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
 import { FarmColors, FarmFonts, FarmRadius, PRD_LIMITS } from '@/constants/farmcrew-theme';
+import { isSupabaseConfigured, supabaseHost } from '@/lib/supabase';
 import { AutonomyMode, FarmPod, useFarmCrew } from '@/store/farmcrew-store';
 
 const MODES: {
@@ -34,6 +35,8 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const {
     user,
+    cloudSyncState,
+    cloudSyncNote,
     activePod,
     telemetry,
     autonomyMode,
@@ -42,34 +45,34 @@ export default function SettingsScreen() {
     serverUrl,
     setServerUrl,
     setPodSheetOpen,
-    signInDemo,
-    registerDemo,
+    signInWithSupabase,
+    registerWithSupabase,
     signOut,
+    refreshCloudData,
   } = useFarmCrew();
 
   const [draftUrl, setDraftUrl] = useState(serverUrl);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [loginEmail, setLoginEmail] = useState(user.email);
-  const [loginName, setLoginName] = useState(user.fullName);
+  const [loginEmail, setLoginEmail] = useState(user.authenticated ? user.email : '');
+  const [loginName, setLoginName] = useState(user.authenticated ? user.fullName : '');
   const [loginPassword, setLoginPassword] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authFeedback, setAuthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  const handleAuthSubmit = () => {
-    if (!loginEmail.trim().includes('@')) {
-      setAuthError('Masukkan alamat email yang valid.');
-      return;
+  const handleAuthSubmit = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthFeedback(null);
+    const res =
+      authMode === 'register'
+        ? await registerWithSupabase(loginEmail, loginPassword, loginName)
+        : await signInWithSupabase(loginEmail, loginPassword);
+    setAuthFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setLoginPassword('');
     }
-    if (loginPassword.trim().length > 0 && loginPassword.trim().length < 8) {
-      setAuthError('Password minimal 8 karakter.');
-      return;
-    }
-    setAuthError(null);
-    if (authMode === 'register') {
-      registerDemo(loginEmail, loginName);
-    } else {
-      signInDemo(loginEmail, loginName);
-    }
+    setAuthBusy(false);
   };
 
   const handleSaveServer = () => {
@@ -105,6 +108,37 @@ export default function SettingsScreen() {
             <Text style={styles.cardTitle}>Akun & Kebun (Multi-Tenant)</Text>
           </View>
 
+          {isSupabaseConfigured ? (
+            <View style={styles.syncStatusPill}>
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor:
+                      cloudSyncState === 'synced'
+                        ? FarmColors.dotOptimal
+                        : cloudSyncState === 'needs_schema'
+                          ? FarmColors.dotWarning
+                          : FarmColors.dotInfo,
+                  },
+                ]}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.syncHostText} numberOfLines={1}>
+                  Supabase • {supabaseHost}
+                </Text>
+                {cloudSyncNote ? (
+                  <Text style={styles.syncNoteText}>{cloudSyncNote}</Text>
+                ) : null}
+              </View>
+              {user.authenticated ? (
+                <Pressable onPress={() => void refreshCloudData()} style={styles.syncRefreshBtn}>
+                  <Ionicons name="refresh" size={14} color={FarmColors.emeraldDark} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
           {user.authenticated ? (
             <View style={styles.accountBox}>
               <View style={styles.accountInfoRow}>
@@ -115,7 +149,7 @@ export default function SettingsScreen() {
                     {activePod.name} • Peran: {activePod.role.toUpperCase()}
                   </Text>
                 </View>
-                <Pressable onPress={signOut} style={styles.logoutBtn}>
+                <Pressable onPress={() => void signOut()} style={styles.logoutBtn}>
                   <Text style={styles.logoutText}>Keluar</Text>
                 </Pressable>
               </View>
@@ -136,7 +170,7 @@ export default function SettingsScreen() {
                 <Pressable
                   onPress={() => {
                     setAuthMode('login');
-                    setAuthError(null);
+                    setAuthFeedback(null);
                   }}
                   style={[styles.authTabBtn, authMode === 'login' && styles.authTabBtnActive]}>
                   <Text
@@ -150,7 +184,7 @@ export default function SettingsScreen() {
                 <Pressable
                   onPress={() => {
                     setAuthMode('register');
-                    setAuthError(null);
+                    setAuthFeedback(null);
                   }}
                   style={[styles.authTabBtn, authMode === 'register' && styles.authTabBtnActive]}>
                   <Text
@@ -189,10 +223,21 @@ export default function SettingsScreen() {
                 secureTextEntry
                 style={styles.urlInput}
               />
-              {authError ? <Text style={styles.errorNote}>{authError}</Text> : null}
-              <Pressable onPress={handleAuthSubmit} style={styles.saveBtn}>
+              {authFeedback ? (
+                <Text style={authFeedback.ok ? styles.savedNote : styles.errorNote}>
+                  {authFeedback.text}
+                </Text>
+              ) : null}
+              <Pressable
+                disabled={authBusy}
+                onPress={() => void handleAuthSubmit()}
+                style={[styles.saveBtn, authBusy && { opacity: 0.65 }]}>
                 <Text style={styles.saveBtnText}>
-                  {authMode === 'register' ? 'Buat Akun (/auth/register)' : 'Masuk (/auth/login)'}
+                  {authBusy
+                    ? 'Menghubungkan Supabase...'
+                    : authMode === 'register'
+                      ? 'Buat Akun Supabase'
+                      : 'Masuk dengan Supabase'}
                 </Text>
               </Pressable>
             </View>
@@ -766,5 +811,38 @@ const styles = StyleSheet.create({
   saveFlexBtn: {
     flex: 1,
     marginTop: 0,
+  },
+  syncStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderRadius: FarmRadius.sm,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  syncHostText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  syncNoteText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 11,
+    color: FarmColors.inkSecondary,
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  syncRefreshBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(218, 248, 184, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
