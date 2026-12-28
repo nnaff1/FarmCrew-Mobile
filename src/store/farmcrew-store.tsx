@@ -166,6 +166,7 @@ interface FarmCrewContextValue {
     tdsCalFactor: number;
   }) => { ok: boolean; message: string };
   claimDevice: (claimCode: string) => Promise<{ ok: boolean; message: string }>;
+  unpairDevice: () => Promise<{ ok: boolean; message: string }>;
   inviteMember: (email: string, role: PodRole) => Promise<{ ok: boolean; message: string }>;
   signInWithSupabase: (email: string, password: string) => Promise<{ ok: boolean; message: string }>;
   registerWithSupabase: (
@@ -1829,6 +1830,48 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     [activePod.name, activePod.role, activePodId, cloudWritable, pushLog],
   );
 
+  const unpairDevice = useCallback(
+    async (): Promise<{ ok: boolean; message: string }> => {
+      if (activePod.role === 'viewer') {
+        return { ok: false, message: 'Peran Viewer tidak dapat melepas tautan perangkat ESP32.' };
+      }
+      if (!activePod.paired) {
+        return { ok: false, message: 'Pod ini belum memiliki alat ESP32 yang tertaut.' };
+      }
+      const prevCode = activePod.claimCode ?? activePod.deviceUid ?? 'ESP32';
+      if (cloudWritable && supabase) {
+        const { error } = await supabase.rpc('unpair_device_for_pod', {
+          target_pod_id: activePodId,
+        });
+        if (error) {
+          return { ok: false, message: error.message };
+        }
+      }
+      setPods((prev) =>
+        prev.map((pod) =>
+          pod.id === activePodId
+            ? {
+                ...pod,
+                paired: false,
+                claimCode: null,
+                deviceUid: null,
+              }
+            : pod,
+        ),
+      );
+      pushLog({
+        target: 'all',
+        label: 'Device Unpair',
+        durationSec: 0,
+        triggeredBy: 'user',
+        status: 'executed',
+        note: `Tautan ${prevCode} dilepas dari ${activePod.name}`,
+      });
+      return { ok: true, message: `Tautan ${prevCode} berhasil dilepas dari ${activePod.name}.` };
+    },
+    [activePod.claimCode, activePod.deviceUid, activePod.name, activePod.paired, activePod.role, activePodId, cloudWritable, pushLog],
+  );
+
   const inviteMember = useCallback(
     async (email: string, role: PodRole): Promise<{ ok: boolean; message: string }> => {
       if (activePod.role !== 'owner') {
@@ -2097,6 +2140,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     createPod,
     updatePodConfig,
     claimDevice,
+    unpairDevice,
     inviteMember,
     signInWithSupabase,
     registerWithSupabase,

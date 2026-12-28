@@ -175,6 +175,25 @@ begin
 end;
 $$;
 
+-- RPC Lepas Tautan Perangkat ESP32 dari Farm Pod
+create or replace function public.unpair_device_for_pod(target_pod_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.has_pod_write_role(target_pod_id) then
+    raise exception 'Tidak punya izin untuk melepas tautan alat di pod ini';
+  end if;
+
+  update public.devices
+  set pod_id = null,
+      status = 'offline'
+  where pod_id = target_pod_id;
+end;
+$$;
+
 -- Auto-create public.users + starter Pakcoy Pod #01 saat user register
 create or replace function public.handle_new_auth_user()
 returns trigger
@@ -228,6 +247,7 @@ grant select, insert on public.telemetry_logs to authenticated;
 grant select, insert on public.agent_runs to authenticated;
 grant select, insert, update on public.actuator_commands to authenticated;
 grant execute on function public.claim_device_for_pod(uuid, text) to authenticated;
+grant execute on function public.unpair_device_for_pod(uuid) to authenticated;
 
 -- RLS Policies
 drop policy if exists "users_self_select" on public.users;

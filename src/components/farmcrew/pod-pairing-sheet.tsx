@@ -4,7 +4,7 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, Vi
 
 import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
 import { FarmColors, FarmFonts, FarmRadius } from '@/constants/farmcrew-theme';
-import { PodRole, useFarmCrew } from '@/store/farmcrew-store';
+import { useFarmCrew } from '@/store/farmcrew-store';
 
 export function PodPairingSheet() {
   const {
@@ -12,17 +12,16 @@ export function PodPairingSheet() {
     setPodSheetOpen,
     pods,
     activePod,
+    telemetry,
     switchPod,
     createPod,
     claimDevice,
-    inviteMember,
+    unpairDevice,
   } = useFarmCrew();
 
   const [claimInput, setClaimInput] = useState('FC-8492');
   const [showNewPod, setShowNewPod] = useState(false);
   const [newPodName, setNewPodName] = useState('');
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<PodRole>('operator');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -30,6 +29,14 @@ export function PodPairingSheet() {
     if (busy) return;
     setBusy(true);
     const res = await claimDevice(claimInput);
+    setFeedback({ ok: res.ok, text: res.message });
+    setBusy(false);
+  };
+
+  const handleUnpair = async () => {
+    if (busy) return;
+    setBusy(true);
+    const res = await unpairDevice();
     setFeedback({ ok: res.ok, text: res.message });
     setBusy(false);
   };
@@ -43,15 +50,6 @@ export function PodPairingSheet() {
       setShowNewPod(false);
     }
     setFeedback({ ok: res.ok, text: res.message });
-    setBusy(false);
-  };
-
-  const handleInvite = async () => {
-    if (busy) return;
-    setBusy(true);
-    const res = await inviteMember(inviteEmail, inviteRole);
-    setFeedback({ ok: res.ok, text: res.message });
-    if (res.ok) setInviteEmail('');
     setBusy(false);
   };
 
@@ -184,42 +182,89 @@ export function PodPairingSheet() {
                 </Pressable>
               </View>
 
-              {/* Pod Members & Invite */}
-              <Text style={styles.sectionLabel}>
-                Anggota {activePod.name} ({activePod.members.length})
-              </Text>
-              <View style={styles.memberList}>
-                {activePod.members.map((m) => (
-                  <View key={m.id} style={styles.memberRow}>
-                    <Text style={styles.memberEmail}>{m.email}</Text>
-                    <Text style={styles.memberRole}>{m.role.toUpperCase()}</Text>
+              {/* Detail Perangkat ESP32 & Status Pairing */}
+              <Text style={styles.sectionLabel}>Status Perangkat ESP32</Text>
+              {activePod.paired ? (
+                <View style={styles.deviceCard}>
+                  <View style={styles.deviceHeader}>
+                    <View style={styles.deviceTitleWrap}>
+                      <View style={styles.deviceIconBox}>
+                        <Ionicons name="hardware-chip-outline" size={18} color={FarmColors.emeraldDark} />
+                      </View>
+                      <View>
+                        <Text style={styles.deviceName}>ESP32 DevKit V1 • Box X6</Text>
+                        <Text style={styles.deviceSub}>Terhubung ke {activePod.name}</Text>
+                      </View>
+                    </View>
+                    <View
+                      style={[
+                        styles.statusPill,
+                        telemetry.esp32Status !== 'online' && styles.statusPillOffline,
+                      ]}>
+                      <View
+                        style={[
+                          styles.statusDot,
+                          telemetry.esp32Status !== 'online' && styles.statusDotOffline,
+                        ]}
+                      />
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          telemetry.esp32Status !== 'online' && styles.statusPillTextOffline,
+                        ]}>
+                        {telemetry.esp32Status === 'online' ? 'Online' : 'Offline'}
+                      </Text>
+                    </View>
                   </View>
-                ))}
-              </View>
 
-              {activePod.role === 'owner' ? (
-                <View style={styles.inviteBlock}>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={inviteEmail}
-                      onChangeText={setInviteEmail}
-                      placeholder="Email kolaborator..."
-                      placeholderTextColor={FarmColors.inkMuted}
-                      autoCapitalize="none"
-                      keyboardType="email-address"
-                      style={[styles.input, { flex: 1, minWidth: 0 }]}
-                    />
-                    <Pressable
-                      onPress={() => setInviteRole(inviteRole === 'operator' ? 'viewer' : 'operator')}
-                      style={styles.roleToggle}>
-                      <Text style={styles.roleToggleText}>{inviteRole.toUpperCase()}</Text>
-                    </Pressable>
-                    <Pressable disabled={busy} onPress={() => void handleInvite()} style={styles.secondaryBtn}>
-                      <Text style={styles.secondaryBtnText}>Undang</Text>
-                    </Pressable>
+                  <View style={styles.deviceSpecGrid}>
+                    <View style={styles.deviceSpecCell}>
+                      <Text style={styles.deviceSpecLabel}>Device UID</Text>
+                      <Text style={styles.deviceSpecValue}>{activePod.deviceUid ?? '-'}</Text>
+                    </View>
+                    <View style={styles.deviceSpecCell}>
+                      <Text style={styles.deviceSpecLabel}>Kode Klaim</Text>
+                      <Text style={styles.deviceSpecValue}>{activePod.claimCode ?? '-'}</Text>
+                    </View>
+                    <View style={styles.deviceSpecCell}>
+                      <Text style={styles.deviceSpecLabel}>Heartbeat (5s)</Text>
+                      <Text style={styles.deviceSpecValue}>{telemetry.updatedAt}</Text>
+                    </View>
+                    <View style={styles.deviceSpecCell}>
+                      <Text style={styles.deviceSpecLabel}>Jalur Data</Text>
+                      <Text style={styles.deviceSpecValue}>
+                        {telemetry.esp32Status === 'online' ? 'Wi-Fi HTTPS' : 'Menunggu Sinyal'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Pressable
+                    disabled={busy || activePod.role === 'viewer'}
+                    onPress={() => void handleUnpair()}
+                    style={({ pressed }) => [
+                      styles.unpairBtn,
+                      (busy || activePod.role === 'viewer') && { opacity: 0.5 },
+                      pressed && { opacity: 0.78 },
+                    ]}>
+                    <Ionicons name="unlink-outline" size={15} color={FarmColors.dotDanger} />
+                    <Text style={styles.unpairBtnText}>
+                      {activePod.role === 'viewer' ? 'Mode Read-Only' : 'Putus Tautan Alat'}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.emptyDeviceCard}>
+                  <View style={styles.emptyIconCircle}>
+                    <Ionicons name="hardware-chip-outline" size={18} color={FarmColors.inkMuted} />
+                  </View>
+                  <View style={styles.emptyCopyWrap}>
+                    <Text style={styles.emptyDeviceTitle}>Belum ada ESP32 tertaut</Text>
+                    <Text style={styles.emptyDeviceSub}>
+                      Masukkan kode klaim 6-digit pada label Box X6 (mis. FC-8492) di atas untuk menautkan alat ke {activePod.name}.
+                    </Text>
                   </View>
                 </View>
-              ) : null}
+              )}
             </ScrollView>
           </LiquidGlassSurface>
         </View>
@@ -456,47 +501,161 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#FFFFFF',
   },
-  memberList: {
-    gap: 6,
+  deviceCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    borderRadius: FarmRadius.md,
+    padding: 13,
+    gap: 11,
   },
-  memberRow: {
+  deviceHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.42)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: FarmRadius.sm,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.80)',
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  memberEmail: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 12,
-    fontWeight: '500',
-    color: FarmColors.ink,
+  deviceTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
   },
-  memberRole: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10,
-    fontWeight: '600',
-    color: FarmColors.inkSecondary,
-  },
-  inviteBlock: {
-    marginTop: 2,
-  },
-  roleToggle: {
-    backgroundColor: 'rgba(255, 255, 255, 0.68)',
+  deviceIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: 'rgba(206, 246, 166, 0.65)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.90)',
-    paddingHorizontal: 9,
-    paddingVertical: 10,
-    borderRadius: FarmRadius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  roleToggleText: {
+  deviceName: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  deviceSub: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 11.5,
+    color: FarmColors.inkSecondary,
+    marginTop: 1,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: FarmRadius.pill,
+    backgroundColor: 'rgba(218, 248, 188, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.90)',
+  },
+  statusPillOffline: {
+    backgroundColor: 'rgba(254, 226, 226, 0.82)',
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: FarmColors.dotOptimal,
+  },
+  statusDotOffline: {
+    backgroundColor: FarmColors.dotDanger,
+  },
+  statusPillText: {
     fontFamily: FarmFonts.mono,
     fontSize: 10.5,
     fontWeight: '600',
+    color: FarmColors.emeraldDark,
+  },
+  statusPillTextOffline: {
+    color: FarmColors.dotDanger,
+  },
+  deviceSpecGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  deviceSpecCell: {
+    width: '48%',
+    flexGrow: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+    borderRadius: FarmRadius.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 2,
+  },
+  deviceSpecLabel: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 9.5,
+    color: FarmColors.inkMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  deviceSpecValue: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 12,
+    fontWeight: '600',
     color: FarmColors.ink,
+  },
+  unpairBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: FarmRadius.sm,
+    backgroundColor: 'rgba(254, 226, 226, 0.65)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.28)',
+  },
+  unpairBtnText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: FarmColors.dotDanger,
+  },
+  emptyDeviceCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    backgroundColor: 'rgba(255, 255, 255, 0.42)',
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: FarmRadius.md,
+    padding: 13,
+  },
+  emptyIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255, 255, 255, 0.64)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyCopyWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  emptyDeviceTitle: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 13,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  emptyDeviceSub: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 11.5,
+    color: FarmColors.inkSecondary,
+    lineHeight: 16,
   },
 });
