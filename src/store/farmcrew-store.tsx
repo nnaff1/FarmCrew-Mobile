@@ -171,6 +171,7 @@ interface FarmCrewContextValue {
     password: string,
     fullName: string,
   ) => Promise<{ ok: boolean; message: string }>;
+  resetPassword: (email: string) => Promise<{ ok: boolean; message: string }>;
   signOut: () => Promise<void>;
   refreshCloudData: () => Promise<void>;
   runAgentTick: () => void;
@@ -1854,6 +1855,30 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     [syncFromSupabase],
   );
 
+  const resetPassword = useCallback(
+    async (email: string): Promise<{ ok: boolean; message: string }> => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail.includes('@')) {
+        return { ok: false, message: 'Masukkan alamat email yang valid.' };
+      }
+      if (!supabase) {
+        return {
+          ok: true,
+          message: `Simulasi reset password siap dikirim ke ${cleanEmail}.`,
+        };
+      }
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+      if (error) {
+        return { ok: false, message: error.message };
+      }
+      return {
+        ok: true,
+        message: `Tautan reset password telah dikirim ke ${cleanEmail}.`,
+      };
+    },
+    [],
+  );
+
   const signOut = useCallback(async () => {
     if (supabase) {
       await supabase.auth.signOut();
@@ -1978,6 +2003,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     inviteMember,
     signInWithSupabase,
     registerWithSupabase,
+    resetPassword,
     signOut,
     refreshCloudData,
     runAgentTick,

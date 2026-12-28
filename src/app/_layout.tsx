@@ -70,6 +70,7 @@ export default function RootLayout() {
             <TabTrigger name="history" href="/history" />
             <TabTrigger name="settings" href="/settings" />
             <TabTrigger name="monitoring" href="/monitoring" />
+            <TabTrigger name="auth" href="/auth" />
           </TabList>
         </Tabs>
         <QuickActionSheet />

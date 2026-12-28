@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { router } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,7 +7,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
 import { FarmColors, FarmFonts, FarmRadius, PRD_LIMITS } from '@/constants/farmcrew-theme';
-import { isSupabaseConfigured, supabaseHost } from '@/lib/supabase';
 import { AutonomyMode, FarmPod, useFarmCrew } from '@/store/farmcrew-store';
 
 const MODES: {
@@ -35,8 +35,6 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const {
     user,
-    cloudSyncState,
-    cloudSyncNote,
     activePod,
     telemetry,
     autonomyMode,
@@ -44,36 +42,10 @@ export default function SettingsScreen() {
     updatePodConfig,
     serverUrl,
     setServerUrl,
-    setPodSheetOpen,
-    signInWithSupabase,
-    registerWithSupabase,
-    signOut,
-    refreshCloudData,
   } = useFarmCrew();
 
   const [draftUrl, setDraftUrl] = useState(serverUrl);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [loginEmail, setLoginEmail] = useState(user.authenticated ? user.email : '');
-  const [loginName, setLoginName] = useState(user.authenticated ? user.fullName : '');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authFeedback, setAuthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
-
-  const handleAuthSubmit = async () => {
-    if (authBusy) return;
-    setAuthBusy(true);
-    setAuthFeedback(null);
-    const res =
-      authMode === 'register'
-        ? await registerWithSupabase(loginEmail, loginPassword, loginName)
-        : await signInWithSupabase(loginEmail, loginPassword);
-    setAuthFeedback({ ok: res.ok, text: res.message });
-    if (res.ok) {
-      setLoginPassword('');
-    }
-    setAuthBusy(false);
-  };
 
   const handleSaveServer = () => {
     setServerUrl(draftUrl.trim() || 'https://farmcrew-api.koyeb.app');
@@ -94,155 +66,24 @@ export default function SettingsScreen() {
             paddingBottom: Math.max(insets.bottom + 104, 118),
           },
         ]}>
-        <View style={styles.header}>
-          <Text style={styles.screenTitle}>Pengaturan Sistem</Text>
-          <Text style={styles.screenSub}>
-            Akun JWT, Farm Pods, Mode Otonomi & Cloud API
-          </Text>
-        </View>
-
-        {/* Multi-User Account & Farm Pod Card (PRD v2.0 Sec 4) */}
-        <GlassCard variant="strong">
-          <View style={styles.cardHeaderRow}>
-            <View style={[styles.dot, { backgroundColor: FarmColors.dotOptimal }]} />
-            <Text style={styles.cardTitle}>Akun & Kebun (Multi-Tenant)</Text>
+        <View style={styles.headerRow}>
+          <View style={styles.header}>
+            <Text style={styles.screenTitle}>Pengaturan Sistem</Text>
+            <Text style={styles.screenSub}>
+              Mode Otonomi, Kalibrasi TDS & Cloud API
+            </Text>
           </View>
-
-          {isSupabaseConfigured ? (
-            <View style={styles.syncStatusPill}>
-              <View
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor:
-                      cloudSyncState === 'synced'
-                        ? FarmColors.dotOptimal
-                        : cloudSyncState === 'needs_schema'
-                          ? FarmColors.dotWarning
-                          : FarmColors.dotInfo,
-                  },
-                ]}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.syncHostText} numberOfLines={1}>
-                  Supabase • {supabaseHost}
-                </Text>
-                {cloudSyncNote ? (
-                  <Text style={styles.syncNoteText}>{cloudSyncNote}</Text>
-                ) : null}
-              </View>
-              {user.authenticated ? (
-                <Pressable onPress={() => void refreshCloudData()} style={styles.syncRefreshBtn}>
-                  <Ionicons name="refresh" size={14} color={FarmColors.emeraldDark} />
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-
-          {user.authenticated ? (
-            <View style={styles.accountBox}>
-              <View style={styles.accountInfoRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.accountName}>{user.fullName}</Text>
-                  <Text style={styles.accountEmail}>{user.email}</Text>
-                  <Text style={styles.accountPodMeta}>
-                    {activePod.name} • Peran: {activePod.role.toUpperCase()}
-                  </Text>
-                </View>
-                <Pressable onPress={() => void signOut()} style={styles.logoutBtn}>
-                  <Text style={styles.logoutText}>Keluar</Text>
-                </Pressable>
-              </View>
-
-              <Pressable
-                onPress={() => setPodSheetOpen(true)}
-                style={styles.managePodsBtn}>
-                <Ionicons name="hardware-chip-outline" size={16} color={FarmColors.emeraldDark} />
-                <Text style={styles.managePodsText}>
-                  Kelola Farm Pods, Anggota & Klaim ESP32
-                </Text>
-                <Ionicons name="chevron-forward" size={16} color={FarmColors.emeraldDark} />
-              </Pressable>
-            </View>
-          ) : (
-            <View style={styles.loginForm}>
-              <View style={styles.authTabRow}>
-                <Pressable
-                  onPress={() => {
-                    setAuthMode('login');
-                    setAuthFeedback(null);
-                  }}
-                  style={[styles.authTabBtn, authMode === 'login' && styles.authTabBtnActive]}>
-                  <Text
-                    style={[
-                      styles.authTabText,
-                      authMode === 'login' && styles.authTabTextActive,
-                    ]}>
-                    Masuk (Login)
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    setAuthMode('register');
-                    setAuthFeedback(null);
-                  }}
-                  style={[styles.authTabBtn, authMode === 'register' && styles.authTabBtnActive]}>
-                  <Text
-                    style={[
-                      styles.authTabText,
-                      authMode === 'register' && styles.authTabTextActive,
-                    ]}>
-                    Daftar Akun
-                  </Text>
-                </Pressable>
-              </View>
-
-              {authMode === 'register' ? (
-                <TextInput
-                  value={loginName}
-                  onChangeText={setLoginName}
-                  placeholder="Nama lengkap"
-                  placeholderTextColor={FarmColors.inkMuted}
-                  style={styles.urlInput}
-                />
-              ) : null}
-              <TextInput
-                value={loginEmail}
-                onChangeText={setLoginEmail}
-                placeholder="Email akun FarmCrew"
-                placeholderTextColor={FarmColors.inkMuted}
-                autoCapitalize="none"
-                keyboardType="email-address"
-                style={styles.urlInput}
-              />
-              <TextInput
-                value={loginPassword}
-                onChangeText={setLoginPassword}
-                placeholder="Password (min. 8 karakter)"
-                placeholderTextColor={FarmColors.inkMuted}
-                secureTextEntry
-                style={styles.urlInput}
-              />
-              {authFeedback ? (
-                <Text style={authFeedback.ok ? styles.savedNote : styles.errorNote}>
-                  {authFeedback.text}
-                </Text>
-              ) : null}
-              <Pressable
-                disabled={authBusy}
-                onPress={() => void handleAuthSubmit()}
-                style={[styles.saveBtn, authBusy && { opacity: 0.65 }]}>
-                <Text style={styles.saveBtnText}>
-                  {authBusy
-                    ? 'Menghubungkan Supabase...'
-                    : authMode === 'register'
-                      ? 'Buat Akun Supabase'
-                      : 'Masuk dengan Supabase'}
-                </Text>
-              </Pressable>
-            </View>
-          )}
-        </GlassCard>
+          <Pressable
+            onPress={() => router.push('/auth')}
+            accessibilityLabel="Buka halaman masuk atau daftar akun"
+            style={({ pressed }) => [styles.accountIconBtn, pressed && { opacity: 0.78 }]}>
+            <Ionicons
+              name={user.authenticated ? 'person' : 'person-outline'}
+              size={18}
+              color={user.authenticated ? FarmColors.emeraldDark : FarmColors.ink}
+            />
+          </Pressable>
+        </View>
 
         {/* Autonomy Mode Selector (PRD FR-05) */}
         <GlassCard>
@@ -518,8 +359,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     gap: 12,
   },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   header: {
+    flex: 1,
     gap: 2,
+  },
+  accountIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   screenTitle: {
     fontFamily: FarmFonts.sans,
@@ -550,67 +408,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: FarmColors.ink,
-  },
-  accountBox: {
-    gap: 10,
-  },
-  accountInfoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  accountName: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 15,
-    fontWeight: '600',
-    color: FarmColors.ink,
-  },
-  accountEmail: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 11.5,
-    color: FarmColors.inkSecondary,
-  },
-  accountPodMeta: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: FarmColors.emeraldDark,
-    marginTop: 2,
-  },
-  logoutBtn: {
-    backgroundColor: 'rgba(255, 255, 255, 0.72)',
-    borderWidth: 1,
-    borderColor: FarmColors.glassBorderMuted,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: FarmRadius.pill,
-  },
-  logoutText: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: FarmColors.inkSecondary,
-  },
-  managePodsBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(206, 246, 166, 0.65)',
-    borderWidth: 1,
-    borderColor: FarmColors.limeMid,
-    borderRadius: FarmRadius.md,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  managePodsText: {
-    flex: 1,
-    fontFamily: FarmFonts.sans,
-    fontSize: 12,
-    fontWeight: '600',
-    color: FarmColors.emeraldDark,
-  },
-  loginForm: {
-    gap: 8,
   },
   modeList: {
     gap: 8,
@@ -709,32 +506,6 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     flexShrink: 1,
   },
-  authTabRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  authTabBtn: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: FarmRadius.sm,
-    backgroundColor: 'rgba(255, 255, 255, 0.54)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.85)',
-    alignItems: 'center',
-  },
-  authTabBtnActive: {
-    backgroundColor: 'rgba(218, 248, 184, 0.82)',
-    borderColor: FarmColors.limeMid,
-  },
-  authTabText: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 12,
-    fontWeight: '600',
-    color: FarmColors.inkSecondary,
-  },
-  authTabTextActive: {
-    color: FarmColors.emeraldDark,
-  },
   errorNote: {
     fontFamily: FarmFonts.sans,
     fontSize: 12,
@@ -811,38 +582,5 @@ const styles = StyleSheet.create({
   saveFlexBtn: {
     flex: 1,
     marginTop: 0,
-  },
-  syncStatusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(255, 255, 255, 0.54)',
-    borderRadius: FarmRadius.sm,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.88)',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    marginBottom: 10,
-  },
-  syncHostText: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: FarmColors.ink,
-  },
-  syncNoteText: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 11,
-    color: FarmColors.inkSecondary,
-    marginTop: 2,
-    lineHeight: 15,
-  },
-  syncRefreshBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(218, 248, 184, 0.72)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

@@ -59,7 +59,7 @@ export function FloatingDock() {
   const pathname = usePathname();
   const { pendingApprovals, setQuickSheetOpen, emergencyLocked } = useFarmCrew();
 
-  if (pathname === '/monitoring') {
+  if (pathname === '/monitoring' || pathname === '/auth') {
     return null;
   }
 
