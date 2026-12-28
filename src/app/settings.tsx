@@ -1,12 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
 import { FarmColors, FarmFonts, FarmRadius, PRD_LIMITS } from '@/constants/farmcrew-theme';
-import { AutonomyMode, SimScenario, useFarmCrew } from '@/store/farmcrew-store';
+import { AutonomyMode, FarmPod, useFarmCrew } from '@/store/farmcrew-store';
 
 const MODES: {
   key: AutonomyMode;
@@ -35,23 +35,42 @@ export default function SettingsScreen() {
   const {
     user,
     activePod,
+    telemetry,
     autonomyMode,
     setAutonomyMode,
+    updatePodConfig,
     serverUrl,
     setServerUrl,
-    useSimulator,
-    setUseSimulator,
-    scenario,
-    triggerScenario,
     setPodSheetOpen,
     signInDemo,
+    registerDemo,
     signOut,
   } = useFarmCrew();
 
   const [draftUrl, setDraftUrl] = useState(serverUrl);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [loginEmail, setLoginEmail] = useState(user.email);
   const [loginName, setLoginName] = useState(user.fullName);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  const handleAuthSubmit = () => {
+    if (!loginEmail.trim().includes('@')) {
+      setAuthError('Masukkan alamat email yang valid.');
+      return;
+    }
+    if (loginPassword.trim().length > 0 && loginPassword.trim().length < 8) {
+      setAuthError('Password minimal 8 karakter.');
+      return;
+    }
+    setAuthError(null);
+    if (authMode === 'register') {
+      registerDemo(loginEmail, loginName);
+    } else {
+      signInDemo(loginEmail, loginName);
+    }
+  };
 
   const handleSaveServer = () => {
     setServerUrl(draftUrl.trim() || 'https://farmcrew-api.koyeb.app');
@@ -75,7 +94,7 @@ export default function SettingsScreen() {
         <View style={styles.header}>
           <Text style={styles.screenTitle}>Pengaturan Sistem</Text>
           <Text style={styles.screenSub}>
-            Akun JWT, Farm Pods, Cloud FastAPI, & Simulator v2.0
+            Akun JWT, Farm Pods, Mode Otonomi & Cloud API
           </Text>
         </View>
 
@@ -113,25 +132,68 @@ export default function SettingsScreen() {
             </View>
           ) : (
             <View style={styles.loginForm}>
-              <TextInput
-                value={loginName}
-                onChangeText={setLoginName}
-                placeholder="Nama lengkap"
-                placeholderTextColor={FarmColors.inkMuted}
-                style={styles.urlInput}
-              />
+              <View style={styles.authTabRow}>
+                <Pressable
+                  onPress={() => {
+                    setAuthMode('login');
+                    setAuthError(null);
+                  }}
+                  style={[styles.authTabBtn, authMode === 'login' && styles.authTabBtnActive]}>
+                  <Text
+                    style={[
+                      styles.authTabText,
+                      authMode === 'login' && styles.authTabTextActive,
+                    ]}>
+                    Masuk (Login)
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setAuthMode('register');
+                    setAuthError(null);
+                  }}
+                  style={[styles.authTabBtn, authMode === 'register' && styles.authTabBtnActive]}>
+                  <Text
+                    style={[
+                      styles.authTabText,
+                      authMode === 'register' && styles.authTabTextActive,
+                    ]}>
+                    Daftar Akun
+                  </Text>
+                </Pressable>
+              </View>
+
+              {authMode === 'register' ? (
+                <TextInput
+                  value={loginName}
+                  onChangeText={setLoginName}
+                  placeholder="Nama lengkap"
+                  placeholderTextColor={FarmColors.inkMuted}
+                  style={styles.urlInput}
+                />
+              ) : null}
               <TextInput
                 value={loginEmail}
                 onChangeText={setLoginEmail}
-                placeholder="Email"
+                placeholder="Email akun FarmCrew"
                 placeholderTextColor={FarmColors.inkMuted}
                 autoCapitalize="none"
+                keyboardType="email-address"
                 style={styles.urlInput}
               />
-              <Pressable
-                onPress={() => signInDemo(loginEmail, loginName)}
-                style={styles.saveBtn}>
-                <Text style={styles.saveBtnText}>Masuk (JWT Demo Session)</Text>
+              <TextInput
+                value={loginPassword}
+                onChangeText={setLoginPassword}
+                placeholder="Password (min. 8 karakter)"
+                placeholderTextColor={FarmColors.inkMuted}
+                secureTextEntry
+                style={styles.urlInput}
+              />
+              {authError ? <Text style={styles.errorNote}>{authError}</Text> : null}
+              <Pressable onPress={handleAuthSubmit} style={styles.saveBtn}>
+                <Text style={styles.saveBtnText}>
+                  {authMode === 'register' ? 'Buat Akun (/auth/register)' : 'Masuk (/auth/login)'}
+                </Text>
               </Pressable>
             </View>
           )}
@@ -174,6 +236,14 @@ export default function SettingsScreen() {
           </View>
         </GlassCard>
 
+        {/* Kalibrasi Probe TDS & Target Agronomi per Pod (PRD v2.0 Sec 4.2) */}
+        <AgronomyConfigCard
+          key={activePod.id}
+          activePod={activePod}
+          liveTdsPpm={telemetry.tdsPpm}
+          onSave={updatePodConfig}
+        />
+
         {/* Cloud FastAPI Server URL */}
         <GlassCard>
           <View style={styles.cardHeaderRow}>
@@ -192,21 +262,6 @@ export default function SettingsScreen() {
             style={styles.urlInput}
           />
 
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.switchTitle}>Gunakan Simulator Lokal</Text>
-              <Text style={styles.switchSub}>
-                Uji telemetri, VPD & 4 agen tanpa ESP32 fisik
-              </Text>
-            </View>
-            <Switch
-              value={useSimulator}
-              onValueChange={setUseSimulator}
-              trackColor={{ false: '#D1D9D0', true: '#9FE24A' }}
-              thumbColor={useSimulator ? FarmColors.emeraldDark : '#FFFFFF'}
-            />
-          </View>
-
           {savedMsg ? <Text style={styles.savedNote}>{savedMsg}</Text> : null}
 
           <Pressable
@@ -214,42 +269,6 @@ export default function SettingsScreen() {
             style={({ pressed }) => [styles.saveBtn, pressed && { opacity: 0.88 }]}>
             <Text style={styles.saveBtnText}>Simpan Konfigurasi Cloud</Text>
           </Pressable>
-        </GlassCard>
-
-        {/* Scenario Simulator (PRD v2.0 Sec 8.1) */}
-        <GlassCard>
-          <View style={styles.cardHeaderRow}>
-            <View style={[styles.dot, { backgroundColor: FarmColors.dotWarning }]} />
-            <Text style={styles.cardTitle}>Scenario Simulator (PRD v2.0)</Text>
-          </View>
-          <Text style={styles.simDesc}>
-            Injeksi profil kondisi bak secara aman untuk memvalidasi respons 4 Agen AI & Mandor.
-          </Text>
-
-          <View style={styles.simGrid}>
-            {(
-              [
-                { key: 'normal', label: 'Normal', sub: '920 ppm • 26°C' },
-                { key: 'nutrient_low', label: 'Nutrient Low', sub: '450 ppm' },
-                { key: 'heatwave', label: 'Heatwave', sub: '33°C' },
-                { key: 'evaporation', label: 'Penguapan', sub: '1110 ppm' },
-                { key: 'sensor_anomaly', label: 'Anomali', sub: 'TDS 0' },
-              ] as { key: SimScenario; label: string; sub: string }[]
-            ).map((s) => {
-              const active = scenario === s.key;
-              return (
-                <Pressable
-                  key={s.key}
-                  onPress={() => triggerScenario(s.key)}
-                  style={[styles.simBtn, active && styles.simBtnActive]}>
-                  <Text style={[styles.simTitle, active && styles.simTitleActive]}>
-                    {s.label}
-                  </Text>
-                  <Text style={styles.simSub}>{s.sub}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
         </GlassCard>
 
         {/* Hard Limits & Dual-Power Hardware Reference */}
@@ -261,7 +280,7 @@ export default function SettingsScreen() {
 
           <View style={styles.specRows}>
             <SpecLine label="Wadah & Kapasitas" value={`${PRD_LIMITS.tankDimensions} (${PRD_LIMITS.netpotCount} Lubang)`} />
-            <SpecLine label="Dual-Power & Grow Light" value="5V 2A + Charger 5V CH4 (GPIO 12)" />
+            <SpecLine label="Dual-Power & Grow Light" value="5V 2A + Charger 5V (GPIO 12)" />
             <SpecLine label="Target VPD Pakcoy" value={`${PRD_LIMITS.vpdMinKpa}–${PRD_LIMITS.vpdMaxKpa} kPa (DHT22)`} />
             <SpecLine label="Max Dosing / Eksekusi" value={`${PRD_LIMITS.maxDoseSec} detik (GPIO 27)`} />
             <SpecLine label="Cooldown & Interlock" value={`${PRD_LIMITS.cooldownSec}d jeda • ${PRD_LIMITS.interlockCircSec}d sirkulasi`} />
@@ -271,6 +290,163 @@ export default function SettingsScreen() {
         </GlassCard>
       </ScrollView>
     </View>
+  );
+}
+
+function AgronomyConfigCard({
+  activePod,
+  liveTdsPpm,
+  onSave,
+}: {
+  activePod: FarmPod;
+  liveTdsPpm: number;
+  onSave: (config: {
+    ppmMin: number;
+    ppmMax: number;
+    tempMax: number;
+    tdsCalFactor: number;
+  }) => { ok: boolean; message: string };
+}) {
+  const [draftPpmMin, setDraftPpmMin] = useState(String(activePod.ppmMin));
+  const [draftPpmMax, setDraftPpmMax] = useState(String(activePod.ppmMax));
+  const [draftTempMax, setDraftTempMax] = useState(String(activePod.tempMax));
+  const [draftCalFactor, setDraftCalFactor] = useState(activePod.tdsCalFactor.toFixed(2));
+  const [configFeedback, setConfigFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const isViewer = activePod.role === 'viewer';
+
+  const adjustCalFactor = (delta: number) => {
+    const parsed = Number.parseFloat(draftCalFactor) || 1.0;
+    const next = Math.max(0.75, Math.min(1.25, Number((parsed + delta).toFixed(2))));
+    setDraftCalFactor(next.toFixed(2));
+  };
+
+  const handleSaveAgronomy = () => {
+    const ppmMin = Number.parseInt(draftPpmMin, 10);
+    const ppmMax = Number.parseInt(draftPpmMax, 10);
+    const tempMax = Number.parseFloat(draftTempMax);
+    const tdsCalFactor = Number.parseFloat(draftCalFactor);
+    if ([ppmMin, ppmMax, tempMax, tdsCalFactor].some((v) => Number.isNaN(v))) {
+      setConfigFeedback({ ok: false, text: 'Isi semua angka target & kalibrasi dengan benar.' });
+      return;
+    }
+    const res = onSave({ ppmMin, ppmMax, tempMax, tdsCalFactor });
+    setConfigFeedback({ ok: res.ok, text: res.message });
+  };
+
+  const handleResetDefaults = () => {
+    setDraftPpmMin(String(PRD_LIMITS.targetPpmMin));
+    setDraftPpmMax(String(PRD_LIMITS.targetPpmMax));
+    setDraftTempMax(String(PRD_LIMITS.targetTempMax));
+    setDraftCalFactor('1.00');
+    const res = onSave({
+      ppmMin: PRD_LIMITS.targetPpmMin,
+      ppmMax: PRD_LIMITS.targetPpmMax,
+      tempMax: PRD_LIMITS.targetTempMax,
+      tdsCalFactor: 1.0,
+    });
+    setConfigFeedback({
+      ok: res.ok,
+      text: 'Dikembalikan ke standar Pakcoy (800–1050 ppm, ≤28°C, 1.00×).',
+    });
+  };
+
+  return (
+    <GlassCard>
+      <View style={styles.cardHeaderRow}>
+        <View style={[styles.dot, { backgroundColor: FarmColors.dotWarning }]} />
+        <Text style={styles.cardTitle}>Kalibrasi TDS & Target Agronomi</Text>
+      </View>
+
+      <Text style={styles.calLiveLine}>
+        {activePod.name} • TDS terbaca saat ini:{' '}
+        <Text style={styles.calLiveHighlight}>{liveTdsPpm} ppm</Text> (Faktor{' '}
+        {activePod.tdsCalFactor.toFixed(2)}×)
+      </Text>
+
+      <Text style={styles.inputLabel}>Faktor Kalibrasi Probe TDS V1.0 (0.75–1.25)</Text>
+      <View style={styles.calStepperRow}>
+        <Pressable
+          disabled={isViewer}
+          onPress={() => adjustCalFactor(-0.05)}
+          style={[styles.stepBtn, isViewer && { opacity: 0.5 }]}>
+          <Text style={styles.stepBtnText}>-0.05</Text>
+        </Pressable>
+        <TextInput
+          editable={!isViewer}
+          value={draftCalFactor}
+          onChangeText={setDraftCalFactor}
+          keyboardType="decimal-pad"
+          style={[styles.urlInput, styles.calInput]}
+        />
+        <Pressable
+          disabled={isViewer}
+          onPress={() => adjustCalFactor(0.05)}
+          style={[styles.stepBtn, isViewer && { opacity: 0.5 }]}>
+          <Text style={styles.stepBtnText}>+0.05</Text>
+        </Pressable>
+        <Pressable
+          disabled={isViewer}
+          onPress={() => setDraftCalFactor('1.00')}
+          style={[styles.stepBtn, isViewer && { opacity: 0.5 }]}>
+          <Text style={styles.stepBtnText}>1.00×</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.targetGridRow}>
+        <View style={styles.targetField}>
+          <Text style={styles.inputLabel}>PPM Min</Text>
+          <TextInput
+            editable={!isViewer}
+            value={draftPpmMin}
+            onChangeText={setDraftPpmMin}
+            keyboardType="number-pad"
+            style={styles.urlInput}
+          />
+        </View>
+        <View style={styles.targetField}>
+          <Text style={styles.inputLabel}>PPM Max</Text>
+          <TextInput
+            editable={!isViewer}
+            value={draftPpmMax}
+            onChangeText={setDraftPpmMax}
+            keyboardType="number-pad"
+            style={styles.urlInput}
+          />
+        </View>
+        <View style={styles.targetField}>
+          <Text style={styles.inputLabel}>Suhu Max (°C)</Text>
+          <TextInput
+            editable={!isViewer}
+            value={draftTempMax}
+            onChangeText={setDraftTempMax}
+            keyboardType="decimal-pad"
+            style={styles.urlInput}
+          />
+        </View>
+      </View>
+
+      {configFeedback ? (
+        <Text style={configFeedback.ok ? styles.savedNote : styles.errorNote}>
+          {configFeedback.text}
+        </Text>
+      ) : null}
+
+      <View style={styles.agronomyActionRow}>
+        <Pressable
+          disabled={isViewer}
+          onPress={handleResetDefaults}
+          style={[styles.resetOutlineBtn, isViewer && { opacity: 0.5 }]}>
+          <Text style={styles.resetOutlineText}>Reset Pakcoy</Text>
+        </Pressable>
+        <Pressable
+          disabled={isViewer}
+          onPress={handleSaveAgronomy}
+          style={[styles.saveBtn, styles.saveFlexBtn, isViewer && { opacity: 0.5 }]}>
+          <Text style={styles.saveBtnText}>Simpan Target</Text>
+        </Pressable>
+      </View>
+    </GlassCard>
   );
 }
 
@@ -435,6 +611,7 @@ const styles = StyleSheet.create({
   },
   urlInput: {
     fontFamily: FarmFonts.mono,
+    minWidth: 0,
     backgroundColor: 'rgba(255, 255, 255, 0.68)',
     borderRadius: FarmRadius.sm,
     borderWidth: 1.2,
@@ -444,25 +621,6 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '600',
     color: FarmColors.ink,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 14,
-    gap: 10,
-  },
-  switchTitle: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 13,
-    fontWeight: '600',
-    color: FarmColors.ink,
-  },
-  switchSub: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 11,
-    color: FarmColors.inkSecondary,
-    marginTop: 1,
   },
   savedNote: {
     fontFamily: FarmFonts.sans,
@@ -483,47 +641,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '600',
-  },
-  simDesc: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 12,
-    color: FarmColors.inkSecondary,
-    marginBottom: 10,
-    lineHeight: 17,
-  },
-  simGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  simBtn: {
-    width: '31%',
-    backgroundColor: 'rgba(255, 255, 255, 0.50)',
-    borderRadius: FarmRadius.md,
-    paddingVertical: 10,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-    borderWidth: 1.2,
-    borderColor: 'rgba(255, 255, 255, 0.88)',
-  },
-  simBtnActive: {
-    backgroundColor: 'rgba(218, 248, 184, 0.78)',
-    borderColor: FarmColors.limeMid,
-  },
-  simTitle: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: FarmColors.ink,
-  },
-  simTitleActive: {
-    color: FarmColors.emeraldDark,
-  },
-  simSub: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10,
-    color: FarmColors.inkSecondary,
-    marginTop: 2,
   },
   specRows: {
     gap: 8,
@@ -546,5 +663,108 @@ const styles = StyleSheet.create({
     color: FarmColors.ink,
     textAlign: 'right',
     flexShrink: 1,
+  },
+  authTabRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  authTabBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: FarmRadius.sm,
+    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+    alignItems: 'center',
+  },
+  authTabBtnActive: {
+    backgroundColor: 'rgba(218, 248, 184, 0.82)',
+    borderColor: FarmColors.limeMid,
+  },
+  authTabText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12,
+    fontWeight: '600',
+    color: FarmColors.inkSecondary,
+  },
+  authTabTextActive: {
+    color: FarmColors.emeraldDark,
+  },
+  errorNote: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12,
+    fontWeight: '600',
+    color: FarmColors.dotDanger,
+    marginTop: 8,
+  },
+  calLiveLine: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12,
+    color: FarmColors.inkSecondary,
+    marginBottom: 10,
+  },
+  calLiveHighlight: {
+    fontFamily: FarmFonts.mono,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  calStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 12,
+  },
+  calInput: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: 'center',
+  },
+  stepBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 10,
+    borderRadius: FarmRadius.sm,
+    backgroundColor: 'rgba(255, 255, 255, 0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    flexShrink: 0,
+  },
+  stepBtnText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
+  },
+  targetGridRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  targetField: {
+    flex: 1,
+    minWidth: 0,
+  },
+  agronomyActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+  },
+  resetOutlineBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: FarmRadius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  resetOutlineText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  saveFlexBtn: {
+    flex: 1,
+    marginTop: 0,
   },
 });

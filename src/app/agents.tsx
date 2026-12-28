@@ -1,19 +1,45 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
-import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
-import { AgentRunRecord, useFarmCrew } from '@/store/farmcrew-store';
+import { FarmColors, FarmFonts, FarmRadius, PRD_LIMITS } from '@/constants/farmcrew-theme';
+import { AgentAvatarState, AgentAvatarStates, AgentRunRecord, useFarmCrew } from '@/store/farmcrew-store';
+
+const AGENT_ROSTER: {
+  key: keyof AgentAvatarStates;
+  name: string;
+  role: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { key: 'pengamat', name: 'Pengamat', role: 'Observer', icon: 'eye-outline' },
+  { key: 'agronom', name: 'Agronom', role: 'Planner', icon: 'leaf-outline' },
+  { key: 'operator', name: 'Operator', role: 'Executor', icon: 'flash-outline' },
+  { key: 'mandor', name: 'Mandor', role: 'Risk Gate', icon: 'shield-checkmark-outline' },
+];
+
+const AVATAR_STATE_META: Record<
+  AgentAvatarState,
+  { label: string; dot: string; bg: string; text: string }
+> = {
+  idle: { label: 'Idle', dot: '#94A3B8', bg: 'rgba(148, 163, 184, 0.16)', text: FarmColors.inkSecondary },
+  scanning: { label: 'Scanning', dot: FarmColors.dotInfo, bg: 'rgba(46, 134, 171, 0.14)', text: FarmColors.dotInfo },
+  thinking: { label: 'Thinking', dot: FarmColors.emeraldDeep, bg: 'rgba(79, 148, 15, 0.15)', text: FarmColors.emeraldDark },
+  acting: { label: 'Acting', dot: FarmColors.limeBright, bg: 'rgba(128, 185, 24, 0.18)', text: FarmColors.emeraldDark },
+  waiting_approval: { label: 'Menunggu', dot: FarmColors.dotWarning, bg: 'rgba(224, 122, 34, 0.16)', text: FarmColors.dotWarning },
+  approved: { label: 'Approved', dot: FarmColors.dotOptimal, bg: 'rgba(84, 158, 22, 0.16)', text: FarmColors.emeraldDark },
+  blocked: { label: 'Blocked', dot: FarmColors.dotDanger, bg: 'rgba(217, 79, 79, 0.16)', text: FarmColors.dotDanger },
+  alert: { label: 'Alert', dot: FarmColors.dotDanger, bg: 'rgba(217, 79, 79, 0.16)', text: FarmColors.dotDanger },
+};
 
 export default function AgentsScreen() {
   const insets = useSafeAreaInsets();
   const {
     activePod,
     autonomyMode,
+    avatarStates,
     latestAgentRun,
     agentHistory,
     pendingApprovals,
@@ -25,7 +51,6 @@ export default function AgentsScreen() {
     evaporationAlert,
     sensorAnomaly,
     telemetry,
-    runAgentTick,
     approveCommand,
     rejectCommand,
     resetDryRunLock,
@@ -73,20 +98,38 @@ export default function AgentsScreen() {
               {activePod.name} • Mode {autonomyMode.toUpperCase()}
             </Text>
           </View>
-
-          <Pressable
-            onPress={runAgentTick}
-            style={({ pressed }) => [styles.tickWrap, FarmShadow, pressed && { opacity: 0.85 }]}>
-            <LinearGradient
-              colors={[FarmColors.limeMid, FarmColors.emeraldDeep]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.tickBtn}>
-              <Ionicons name="sparkles" size={14} color="#FFFFFF" />
-              <Text style={styles.tickText}>Tick AI</Text>
-            </LinearGradient>
-          </Pressable>
         </View>
+
+        {/* Live 4-Agent Avatar Status Strip (PRD v2.0 Sec 6.1 & 8.2) */}
+        <GlassCard>
+          <View style={styles.cardHeaderRow}>
+            <View style={[styles.dot, { backgroundColor: FarmColors.dotInfo }]} />
+            <Text style={styles.cardLabel}>Status Langsung 4 Agen (SSE Stream)</Text>
+          </View>
+          <View style={styles.avatarGrid}>
+            {AGENT_ROSTER.map((agent) => {
+              const stateKey = avatarStates[agent.key];
+              const meta = AVATAR_STATE_META[stateKey];
+              return (
+                <View key={agent.key} style={styles.avatarTile}>
+                  <View style={styles.avatarTopRow}>
+                    <View style={styles.avatarIconCircle}>
+                      <Ionicons name={agent.icon} size={14} color={FarmColors.emeraldDark} />
+                    </View>
+                    <View style={[styles.avatarStateBadge, { backgroundColor: meta.bg }]}>
+                      <View style={[styles.avatarStateDot, { backgroundColor: meta.dot }]} />
+                      <Text style={[styles.avatarStateText, { color: meta.text }]}>
+                        {meta.label}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.avatarName}>{agent.name}</Text>
+                  <Text style={styles.avatarRole}>{agent.role}</Text>
+                </View>
+              );
+            })}
+          </View>
+        </GlassCard>
 
         {/* Pending Approval Queue (PRD Tab 2) */}
         {pendingApprovals.length > 0 ? (
@@ -144,8 +187,8 @@ export default function AgentsScreen() {
               <Text style={styles.cardLabel}>Antrean Persetujuan</Text>
             </View>
             <Text style={styles.emptyApproval}>
-              Tidak ada aksi yang menunggu konfirmasi. Tekan &quot;Tick AI&quot; atau aktifkan
-              skenario uji di tombol tengah.
+              Tidak ada aksi yang menunggu konfirmasi. Pemicu siklus agen tersedia di menu
+              Aksi Cepat &amp; Kontrol.
             </Text>
           </GlassCard>
         )}
@@ -250,9 +293,9 @@ export default function AgentsScreen() {
                   ? 'E-STOP'
                   : sensorAnomaly
                     ? 'Sensor Err'
-                    : telemetry.esp32Status === 'online'
-                      ? 'Online'
-                      : 'Simulasi'
+                    : telemetry.esp32Status === 'offline'
+                      ? 'Offline'
+                      : 'Online'
               }
               danger={emergencyLocked || sensorAnomaly}
             />
@@ -448,23 +491,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     color: FarmColors.inkSecondary,
     marginTop: 2,
-  },
-  tickWrap: {
-    borderRadius: FarmRadius.pill,
-    overflow: 'hidden',
-  },
-  tickBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  tickText: {
-    fontFamily: FarmFonts.sans,
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -749,5 +775,63 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '600',
     color: FarmColors.emeraldDark,
+  },
+  avatarGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  avatarTile: {
+    width: '48%',
+    backgroundColor: 'rgba(255, 255, 255, 0.56)',
+    borderRadius: FarmRadius.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    padding: 10,
+    gap: 4,
+  },
+  avatarTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  avatarIconCircle: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(206, 246, 166, 0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarStateBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: FarmRadius.pill,
+  },
+  avatarStateDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  avatarStateText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  avatarName: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 13,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  avatarRole: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10,
+    fontWeight: '500',
+    color: FarmColors.inkMuted,
   },
 });

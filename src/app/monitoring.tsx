@@ -46,14 +46,14 @@ function getSampleBarState(
   sample: TelemetrySample,
   lens: SensorLensKey,
   emergencyLocked: boolean,
+  limits: { ppmMin: number; ppmMax: number; tempMax: number },
 ): { heightPct: number; color: string; ok: boolean } {
   if (emergencyLocked) {
     return { heightPct: 48, color: '#94A3B8', ok: false };
   }
 
   if (lens === 'tds') {
-    const ok =
-      sample.tdsPpm >= PRD_LIMITS.targetPpmMin && sample.tdsPpm <= PRD_LIMITS.targetPpmMax;
+    const ok = sample.tdsPpm >= limits.ppmMin && sample.tdsPpm <= limits.ppmMax;
     const norm = Math.max(0.28, Math.min(1, (sample.tdsPpm - 380) / 800));
     return {
       heightPct: Math.round(norm * 100),
@@ -65,7 +65,7 @@ function getSampleBarState(
   if (lens === 'climate') {
     const ok =
       sample.temperature >= PRD_LIMITS.targetTempMin &&
-      sample.temperature <= PRD_LIMITS.targetTempMax;
+      sample.temperature <= limits.tempMax;
     const norm = Math.max(0.28, Math.min(1, (sample.temperature - 19) / 18));
     return {
       heightPct: Math.round(norm * 100),
@@ -96,7 +96,6 @@ export default function MonitoringScreen() {
     cooldownRemaining,
     interlockRemaining,
     emergencyLocked,
-    runAgentTick,
     approveCommand,
     rejectCommand,
     setQuickSheetOpen,
@@ -136,9 +135,9 @@ export default function MonitoringScreen() {
     const avgTemp = (tempList.reduce((acc, v) => acc + v, 0) / count).toFixed(1);
     const inTargetCount = windowSamples.filter((s) =>
       activeLens.key === 'tds'
-        ? s.tdsPpm >= PRD_LIMITS.targetPpmMin && s.tdsPpm <= PRD_LIMITS.targetPpmMax
+        ? s.tdsPpm >= activePod.ppmMin && s.tdsPpm <= activePod.ppmMax
         : activeLens.key === 'climate'
-          ? s.temperature >= PRD_LIMITS.targetTempMin && s.temperature <= PRD_LIMITS.targetTempMax
+          ? s.temperature >= PRD_LIMITS.targetTempMin && s.temperature <= activePod.tempMax
           : s.inTarget,
     ).length;
 
@@ -156,7 +155,7 @@ export default function MonitoringScreen() {
       matchPct,
       optimalHours,
     };
-  }, [activeLens.key, activeRange.totalHours, windowSamples]);
+  }, [activeLens.key, activePod.ppmMax, activePod.ppmMin, activePod.tempMax, activeRange.totalHours, windowSamples]);
 
   const dosingStats = useMemo(() => {
     const doseLogs = logs.filter(
@@ -188,10 +187,10 @@ export default function MonitoringScreen() {
 
   const deltaBadge = useMemo(() => {
     if (emergencyLocked) return 'E-STOP';
-    if (telemetry.tdsPpm < PRD_LIMITS.targetPpmMin) return 'TDS RENDAH';
-    if (telemetry.temperature > PRD_LIMITS.targetTempMax) return 'SUHU TINGGI';
+    if (telemetry.tdsPpm < activePod.ppmMin) return 'TDS RENDAH';
+    if (telemetry.temperature > activePod.tempMax) return 'SUHU TINGGI';
     return `${healthScore}% Skor`;
-  }, [emergencyLocked, healthScore, telemetry.tdsPpm, telemetry.temperature]);
+  }, [activePod.ppmMin, activePod.tempMax, emergencyLocked, healthScore, telemetry.tdsPpm, telemetry.temperature]);
 
   const vpdKpa = useMemo(
     () => computeVpdKpa(telemetry.temperature, telemetry.humidity).toFixed(2),
@@ -201,11 +200,6 @@ export default function MonitoringScreen() {
   const cycleLens = (delta: number) => {
     setSelectedSampleId(null);
     setLensIndex((prev) => (prev + delta + SENSOR_LENSES.length) % SENSOR_LENSES.length);
-  };
-
-  const handleRescan = () => {
-    runAgentTick();
-    setScanStatus('Re-scan 4 Agen selesai — insight diperbarui.');
   };
 
   const handleBack = () => {
@@ -265,7 +259,7 @@ export default function MonitoringScreen() {
         <View style={styles.topNav}>
           {iconButton('chevron-back', handleBack, 'Kembali ke Status')}
           <Text style={styles.navTitle}>{activePod.name}</Text>
-          {iconButton('options-outline', () => setQuickSheetOpen(true), 'Buka Aksi Cepat & Simulator')}
+          {iconButton('options-outline', () => setQuickSheetOpen(true), 'Buka Aksi Cepat & Kontrol')}
         </View>
 
         {/* Time-Range Pills */}
@@ -305,9 +299,9 @@ export default function MonitoringScreen() {
         <GlassCard variant="strong" style={styles.blockCard}>
           <View style={styles.blockHeader}>
             <View>
-              <Text style={styles.blockTitle}>Pakcoy - Bak #01</Text>
+              <Text style={styles.blockTitle}>{activePod.name}</Text>
               <Text style={styles.syncSub}>
-                ESP32 {telemetry.esp32Status === 'online' ? 'Online' : 'Simulasi'} • Sync {telemetry.updatedAt}
+                ESP32 {telemetry.esp32Status === 'offline' ? 'Offline' : 'Online'} • Sync {telemetry.updatedAt}
               </Text>
             </View>
             <View style={styles.deltaPill}>
@@ -318,7 +312,11 @@ export default function MonitoringScreen() {
           {/* Interactive Spectrum Timeline (from telemetryHistory) */}
           <View style={styles.spectrumRow}>
             {windowSamples.map((sample) => {
-              const bar = getSampleBarState(sample, activeLens.key, emergencyLocked);
+              const bar = getSampleBarState(sample, activeLens.key, emergencyLocked, {
+                ppmMin: activePod.ppmMin,
+                ppmMax: activePod.ppmMax,
+                tempMax: activePod.tempMax,
+              });
               const isSelected = selectedSampleId === sample.id;
               return (
                 <Pressable
@@ -361,7 +359,7 @@ export default function MonitoringScreen() {
                 </Text>
               ) : (
                 <Text style={styles.lensStatsText}>
-                  Target {PRD_LIMITS.targetPpmMin}–{PRD_LIMITS.targetPpmMax} ppm • {PRD_LIMITS.targetTempMin}–{PRD_LIMITS.targetTempMax}°C
+                  Target {activePod.ppmMin}–{activePod.ppmMax} ppm • {PRD_LIMITS.targetTempMin}–{activePod.tempMax}°C
                 </Text>
               )}
             </View>
@@ -554,19 +552,7 @@ export default function MonitoringScreen() {
                       </LinearGradient>
                     </Pressable>
                   </View>
-                ) : (
-                  <Pressable
-                    onPress={handleRescan}
-                    style={({ pressed }) => [styles.rescanWrap, FarmShadow, pressed && { opacity: 0.9 }]}>
-                    <LinearGradient
-                      colors={[FarmColors.limeMid, FarmColors.emeraldDeep]}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 1 }}
-                      style={styles.rescanBtn}>
-                      <Text style={styles.rescanText}>Re-Scan 4 Agen AI</Text>
-                    </LinearGradient>
-                  </Pressable>
-                )}
+                ) : null}
               </View>
             </LiquidGlassSurface>
           </View>

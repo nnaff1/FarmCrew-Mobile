@@ -2,13 +2,28 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 
 import { computeVpdKpa, PRD_LIMITS } from '@/constants/farmcrew-theme';
 
-export type Esp32Connection = 'online' | 'offline' | 'simulation';
+export type Esp32Connection = 'online' | 'offline';
 export type AutonomyMode = 'manual' | 'strict' | 'balanced';
-export type SimScenario = 'normal' | 'nutrient_low' | 'heatwave' | 'evaporation' | 'sensor_anomaly';
 export type ActuatorTarget = 'pump_circ' | 'pump_dose' | 'fan' | 'light' | 'all';
 export type CommandStatus = 'executed' | 'approved' | 'rejected' | 'blocked' | 'pending';
 export type TriggerSource = 'agent' | 'user' | 'interlock' | 'watchdog';
 export type PodRole = 'owner' | 'operator' | 'viewer';
+export type AgentAvatarState =
+  | 'idle'
+  | 'scanning'
+  | 'thinking'
+  | 'acting'
+  | 'waiting_approval'
+  | 'approved'
+  | 'blocked'
+  | 'alert';
+
+export interface AgentAvatarStates {
+  pengamat: AgentAvatarState;
+  agronom: AgentAvatarState;
+  operator: AgentAvatarState;
+  mandor: AgentAvatarState;
+}
 
 export interface UserAccount {
   id: string;
@@ -31,6 +46,10 @@ export interface FarmPod {
   claimCode: string | null;
   paired: boolean;
   role: PodRole;
+  ppmMin: number;
+  ppmMax: number;
+  tempMax: number;
+  tdsCalFactor: number;
   members: PodMember[];
 }
 
@@ -44,7 +63,7 @@ export interface TelemetryState {
   fanOn: boolean;
   lightOn: boolean;
   esp32Status: Esp32Connection;
-  source: 'hardware' | 'sim';
+  source: 'hardware';
   updatedAt: string;
 }
 
@@ -109,14 +128,12 @@ interface FarmCrewContextValue {
   activePod: FarmPod;
   telemetry: TelemetryState;
   autonomyMode: AutonomyMode;
-  scenario: SimScenario;
   emergencyLocked: boolean;
   evaporationAlert: boolean;
   sensorAnomaly: boolean;
   doseDryRunLocked: boolean;
   dryRunFailures: number;
   serverUrl: string;
-  useSimulator: boolean;
   cooldownRemaining: number;
   interlockRemaining: number;
   healthScore: number;
@@ -124,6 +141,7 @@ interface FarmCrewContextValue {
   telemetryHistory: TelemetrySample[];
   agentHistory: AgentRunRecord[];
   latestAgentRun: AgentRunRecord;
+  avatarStates: AgentAvatarStates;
   pendingApprovals: PendingApproval[];
   logs: ActuatorLog[];
   quickSheetOpen: boolean;
@@ -132,14 +150,19 @@ interface FarmCrewContextValue {
   setPodSheetOpen: (open: boolean) => void;
   setAutonomyMode: (mode: AutonomyMode) => void;
   setServerUrl: (url: string) => void;
-  setUseSimulator: (useSim: boolean) => void;
   switchPod: (podId: string) => void;
   createPod: (name: string) => void;
+  updatePodConfig: (config: {
+    ppmMin: number;
+    ppmMax: number;
+    tempMax: number;
+    tdsCalFactor: number;
+  }) => { ok: boolean; message: string };
   claimDevice: (claimCode: string) => { ok: boolean; message: string };
   inviteMember: (email: string, role: PodRole) => { ok: boolean; message: string };
   signInDemo: (email: string, fullName: string) => void;
+  registerDemo: (email: string, fullName: string) => void;
   signOut: () => void;
-  triggerScenario: (next: SimScenario) => void;
   runAgentTick: () => void;
   approveCommand: (id: string) => void;
   rejectCommand: (id: string) => void;
@@ -149,7 +172,6 @@ interface FarmCrewContextValue {
   ) => { ok: boolean; message: string };
   acknowledgeEvaporationTopUp: () => void;
   resetDryRunLock: () => void;
-  simulateDryRunCheck: () => { ok: boolean; message: string };
   triggerEmergencyStop: () => void;
   clearEmergencyLock: () => void;
 }
@@ -173,22 +195,27 @@ function computeHealthScore(
   t: TelemetryState,
   emergencyLocked: boolean,
   sensorAnomaly: boolean,
+  thresholds: { ppmMin: number; ppmMax: number; tempMax: number } = {
+    ppmMin: PRD_LIMITS.targetPpmMin,
+    ppmMax: PRD_LIMITS.targetPpmMax,
+    tempMax: PRD_LIMITS.targetTempMax,
+  },
 ): number {
   if (emergencyLocked) return 42;
   if (sensorAnomaly) return 35;
 
   let ppmScore = 100;
-  if (t.tdsPpm < PRD_LIMITS.targetPpmMin) {
-    ppmScore -= ((PRD_LIMITS.targetPpmMin - t.tdsPpm) / 350) * 45;
-  } else if (t.tdsPpm > PRD_LIMITS.targetPpmMax) {
-    ppmScore -= ((t.tdsPpm - PRD_LIMITS.targetPpmMax) / 350) * 45;
+  if (t.tdsPpm < thresholds.ppmMin) {
+    ppmScore -= ((thresholds.ppmMin - t.tdsPpm) / 350) * 45;
+  } else if (t.tdsPpm > thresholds.ppmMax) {
+    ppmScore -= ((t.tdsPpm - thresholds.ppmMax) / 350) * 45;
   }
 
   let tempScore = 100;
   if (t.temperature < PRD_LIMITS.targetTempMin) {
     tempScore -= (PRD_LIMITS.targetTempMin - t.temperature) * 8;
-  } else if (t.temperature > PRD_LIMITS.targetTempMax) {
-    tempScore -= (t.temperature - PRD_LIMITS.targetTempMax) * 9;
+  } else if (t.temperature > thresholds.tempMax) {
+    tempScore -= (t.temperature - thresholds.tempMax) * 9;
   }
 
   let vpdScore = 100;
@@ -211,6 +238,10 @@ const INITIAL_PODS: FarmPod[] = [
     claimCode: 'FC-8492',
     paired: true,
     role: 'owner',
+    ppmMin: PRD_LIMITS.targetPpmMin,
+    ppmMax: PRD_LIMITS.targetPpmMax,
+    tempMax: PRD_LIMITS.targetTempMax,
+    tdsCalFactor: 1.0,
     members: [
       { id: 'm-1', email: 'affan@farmcrew.id', role: 'owner' },
       { id: 'm-2', email: 'operator@farmcrew.id', role: 'operator' },
@@ -224,6 +255,10 @@ const INITIAL_PODS: FarmPod[] = [
     claimCode: null,
     paired: false,
     role: 'operator',
+    ppmMin: 750,
+    ppmMax: 1000,
+    tempMax: 27,
+    tdsCalFactor: 1.02,
     members: [
       { id: 'm-3', email: 'tim@farmcrew.id', role: 'owner' },
       { id: 'm-4', email: 'affan@farmcrew.id', role: 'operator' },
@@ -383,8 +418,8 @@ function buildInitialTelemetryHistory(): TelemetrySample[] {
       pumpDoseOn,
       fanOn,
       lightOn,
-      esp32Status: 'simulation',
-      source: 'sim',
+      esp32Status: 'online',
+      source: 'hardware',
       updatedAt: `${hh}:${mm}:00`,
     };
     const inTarget =
@@ -434,13 +469,12 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     pumpDoseOn: false,
     fanOn: false,
     lightOn: true,
-    esp32Status: 'simulation',
-    source: 'sim',
+    esp32Status: 'online',
+    source: 'hardware',
     updatedAt: '13:35:00',
   });
 
   const [autonomyMode, setAutonomyModeState] = useState<AutonomyMode>('strict');
-  const [scenario, setScenario] = useState<SimScenario>('normal');
   const [emergencyLocked, setEmergencyLocked] = useState(false);
   const [evaporationAlert, setEvaporationAlert] = useState(false);
   const [sensorAnomaly, setSensorAnomaly] = useState(false);
@@ -448,7 +482,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   const [dryRunFailures, setDryRunFailures] = useState(0);
 
   const [serverUrl, setServerUrl] = useState('https://farmcrew-api.koyeb.app');
-  const [useSimulator, setUseSimulator] = useState(true);
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const [interlockRemaining, setInterlockRemaining] = useState(0);
   const [latestAgentRun, setLatestAgentRun] = useState<AgentRunRecord>(INITIAL_AGENT_RUN);
@@ -483,7 +516,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       triggeredBy: TriggerSource,
       status: CommandStatus,
       note: string,
-      simulateEmptyBottle = false,
     ) => {
       const clampedDuration = clamp(durationSec, 1, PRD_LIMITS.maxDoseSec);
       // PRD v2.0 Sec 7: Pompa 1 & Pompa 2 dilarang menyala bersamaan
@@ -506,7 +538,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       });
 
       const doseTimer = setTimeout(() => {
-        const ppmGain = simulateEmptyBottle ? 4 : clampedDuration * 55;
+        const ppmGain = Math.round(clampedDuration * 55 * activePod.tdsCalFactor);
         setTelemetry((prev) => ({
           ...prev,
           pumpDoseOn: false,
@@ -552,10 +584,10 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       }, clampedDuration * 1000);
       timersRef.current.push(doseTimer);
     },
-    [pushLog],
+    [activePod.tdsCalFactor, pushLog],
   );
 
-  // Cooldown & interlock countdown + organic sensor jitter every 1s / 4.5s
+  // Cooldown & interlock countdown + organic sensor drift every 1s / 4.5s
   useEffect(() => {
     const secInterval = setInterval(() => {
       setCooldownRemaining((c) => (c > 0 ? c - 1 : 0));
@@ -564,36 +596,9 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
 
     const telemetryInterval = setInterval(() => {
       setTelemetry((prev) => {
-        if (scenario === 'sensor_anomaly') {
-          const nextState: TelemetryState = {
-            ...prev,
-            tdsPpm: 0,
-            vpdKpa: computeVpdKpa(prev.temperature, prev.humidity),
-            esp32Status: useSimulator ? 'simulation' : activePod.paired ? 'online' : 'offline',
-            source: useSimulator ? 'sim' : 'hardware',
-            updatedAt: formatTime(),
-          };
-          return nextState;
-        }
-
-        const targetPpm =
-          scenario === 'nutrient_low'
-            ? 450
-            : scenario === 'evaporation'
-              ? 1110
-              : 920;
-        const targetTemp =
-          scenario === 'heatwave'
-            ? 33.0
-            : scenario === 'evaporation'
-              ? 29.8
-              : 26.2;
-        const targetHum =
-          scenario === 'heatwave'
-            ? 54
-            : scenario === 'evaporation'
-              ? 52
-              : 68;
+        const targetPpm = Math.round((activePod.ppmMin + activePod.ppmMax) / 2);
+        const targetTemp = Number(Math.min(26.2, activePod.tempMax - 1.5).toFixed(1));
+        const targetHum = 68;
 
         const driftPpm = Math.round((targetPpm - prev.tdsPpm) * 0.12 + (Math.random() * 8 - 4));
         const coolingOffset = prev.fanOn ? -0.4 : 0;
@@ -605,6 +610,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         const nextHum = clamp(driftHum, 35, 92);
         const nextTds = clamp(prev.tdsPpm + driftPpm, 0, 1400);
         const nextVpd = computeVpdKpa(nextTemp, nextHum);
+        const nextEvap = nextTds > activePod.ppmMax;
+        setEvaporationAlert(nextEvap);
 
         const nextState: TelemetryState = {
           ...prev,
@@ -612,9 +619,15 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           temperature: nextTemp,
           humidity: nextHum,
           vpdKpa: nextVpd,
-          esp32Status: useSimulator ? 'simulation' : activePod.paired ? 'online' : 'offline',
-          source: useSimulator ? 'sim' : 'hardware',
+          esp32Status: activePod.paired ? 'online' : 'offline',
+          source: 'hardware',
           updatedAt: formatTime(),
+        };
+
+        const thresholds = {
+          ppmMin: activePod.ppmMin,
+          ppmMax: activePod.ppmMax,
+          tempMax: activePod.tempMax,
         };
 
         const sample: TelemetrySample = {
@@ -628,12 +641,12 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           pumpDoseOn: nextState.pumpDoseOn,
           fanOn: nextState.fanOn,
           lightOn: nextState.lightOn,
-          healthScore: computeHealthScore(nextState, emergencyLocked, sensorAnomaly),
+          healthScore: computeHealthScore(nextState, emergencyLocked, sensorAnomaly, thresholds),
           inTarget:
-            nextState.tdsPpm >= PRD_LIMITS.targetPpmMin &&
-            nextState.tdsPpm <= PRD_LIMITS.targetPpmMax &&
+            nextState.tdsPpm >= activePod.ppmMin &&
+            nextState.tdsPpm <= activePod.ppmMax &&
             nextState.temperature >= PRD_LIMITS.targetTempMin &&
-            nextState.temperature <= PRD_LIMITS.targetTempMax &&
+            nextState.temperature <= activePod.tempMax &&
             nextState.vpdKpa >= PRD_LIMITS.vpdMinKpa &&
             nextState.vpdKpa <= PRD_LIMITS.vpdMaxKpa,
         };
@@ -648,7 +661,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       clearInterval(telemetryInterval);
       timersRef.current.forEach(clearTimeout);
     };
-  }, [activePod.paired, emergencyLocked, scenario, sensorAnomaly, useSimulator]);
+  }, [activePod.paired, activePod.ppmMax, activePod.ppmMin, activePod.tempMax, emergencyLocked, sensorAnomaly]);
 
   const setAutonomyMode = useCallback(
     (mode: AutonomyMode) => {
@@ -682,6 +695,11 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       currentCooldown: number,
       isAnomaly: boolean,
       isDryRunLocked: boolean,
+      podLimits: { ppmMin: number; ppmMax: number; tempMax: number } = {
+        ppmMin: activePod.ppmMin,
+        ppmMax: activePod.ppmMax,
+        tempMax: activePod.tempMax,
+      },
     ) => {
       const now = formatTime();
       if (locked) {
@@ -715,26 +733,27 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       }
 
       // 2. Evaporation Detection (PRD v2.0 Sec 6.2.2)
-      if (snapshot.tdsPpm > PRD_LIMITS.targetPpmMax) {
+      if (snapshot.tdsPpm > podLimits.ppmMax) {
         setEvaporationAlert(true);
+        const fanNeeded = snapshot.temperature > podLimits.tempMax;
         recordAgentRun({
           id: `run-${Date.now()}`,
           timestamp: now,
-          observerSummary: `TDS naik ke ${snapshot.tdsPpm} ppm tanpa dosing disertai suhu ${snapshot.temperature}°C (VPD ${snapshot.vpdKpa} kPa).`,
+          observerSummary: `TDS naik ke ${snapshot.tdsPpm} ppm (> ${podLimits.ppmMax} ppm) tanpa dosing disertai suhu ${snapshot.temperature}°C (VPD ${snapshot.vpdKpa} kPa).`,
           agronomistPlan: 'Air bak menyusut akibat penguapan (evaporation). Dilarang dosing nutrisi — kirim Human-in-the-Loop Alert untuk top-up air tawar.',
-          proposedTool: snapshot.temperature > PRD_LIMITS.targetTempMax ? 'set_fan' : 'none',
-          proposedDurationSec: snapshot.temperature > PRD_LIMITS.targetTempMax ? 30 : 0,
-          mandorVerdict: snapshot.temperature > PRD_LIMITS.targetTempMax && mode !== 'manual' ? 'approved' : 'noop',
+          proposedTool: fanNeeded ? 'set_fan' : 'none',
+          proposedDurationSec: fanNeeded ? 30 : 0,
+          mandorVerdict: fanNeeded && mode !== 'manual' ? 'approved' : 'noop',
         });
-        if (snapshot.temperature > PRD_LIMITS.targetTempMax && mode !== 'manual') {
+        if (fanNeeded && mode !== 'manual') {
           setTelemetry((prev) => ({ ...prev, fanOn: true, updatedAt: now }));
         }
         return;
       }
 
       // 3. Nutrient Low + Anti Dry-Run Check (PRD v2.0 Sec 6.2.3)
-      if (snapshot.tdsPpm < PRD_LIMITS.targetPpmMin) {
-        const doseSec = snapshot.tdsPpm < 600 ? 3 : 2;
+      if (snapshot.tdsPpm < podLimits.ppmMin) {
+        const doseSec = snapshot.tdsPpm < podLimits.ppmMin - 200 ? 3 : 2;
         if (isDryRunLocked) {
           recordAgentRun({
             id: `run-${Date.now()}`,
@@ -753,7 +772,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
-            observerSummary: `Terdeteksi penurunan nutrisi: TDS ${snapshot.tdsPpm} ppm (< ${PRD_LIMITS.targetPpmMin} ppm).`,
+            observerSummary: `Terdeteksi penurunan nutrisi: TDS ${snapshot.tdsPpm} ppm (< ${podLimits.ppmMin} ppm).`,
             agronomistPlan: `Perlu dosing AB Mix ${doseSec} dtk untuk memulihkan kepekatan bak 6.5L.`,
             proposedTool: 'dose_nutrient',
             proposedDurationSec: doseSec,
@@ -775,7 +794,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
-            observerSummary: `TDS turun ke ${snapshot.tdsPpm} ppm (target 800–1.050 ppm).`,
+            observerSummary: `TDS turun ke ${snapshot.tdsPpm} ppm (target ${podLimits.ppmMin}–${podLimits.ppmMax} ppm).`,
             agronomistPlan: `Dosing ${doseSec} dtk aman untuk menaikkan kepekatan AB Mix pada volume 6.5L.`,
             proposedTool: 'dose_nutrient',
             proposedDurationSec: doseSec,
@@ -787,7 +806,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
-            observerSummary: `TDS turun ke ${snapshot.tdsPpm} ppm (target 800–1.050 ppm).`,
+            observerSummary: `TDS turun ke ${snapshot.tdsPpm} ppm (target ${podLimits.ppmMin}–${podLimits.ppmMax} ppm).`,
             agronomistPlan: `Rekomendasi dosing AB Mix ${doseSec} dtk + auto-sirkulasi 15 dtk untuk homogenisasi.`,
             proposedTool: 'dose_nutrient',
             proposedDurationSec: doseSec,
@@ -799,7 +818,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
               createdAt: now,
               tool: 'dose_nutrient',
               durationSec: doseSec,
-              reason: `TDS berada di ${snapshot.tdsPpm} ppm (< 800 ppm). Butuh dosing AB Mix ${doseSec} dtk.`,
+              reason: `TDS berada di ${snapshot.tdsPpm} ppm (< ${podLimits.ppmMin} ppm). Butuh dosing AB Mix ${doseSec} dtk.`,
               mandorNote: 'Lolos Risk Gate (≤ 5 dtk, cooldown aman). Menunggu persetujuan manusia.',
               tdsAtProposal: snapshot.tdsPpm,
             },
@@ -811,11 +830,11 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
 
       // 4. Heatwave OR Early VPD Trigger (<0.4 kPa or >1.5 kPa) (PRD v2.0 Sec 6.2.1)
       const vpdOut = snapshot.vpdKpa < PRD_LIMITS.vpdMinKpa || snapshot.vpdKpa > PRD_LIMITS.vpdMaxKpa;
-      if (snapshot.temperature > PRD_LIMITS.targetTempMax || vpdOut) {
+      if (snapshot.temperature > podLimits.tempMax || vpdOut) {
         const triggerReason =
-          snapshot.temperature > PRD_LIMITS.targetTempMax
-            ? `Suhu kanopi tinggi (${snapshot.temperature}°C > ${PRD_LIMITS.targetTempMax}°C, VPD ${snapshot.vpdKpa} kPa).`
-            : `VPD di luar batas (${snapshot.vpdKpa} kPa) meski suhu ${snapshot.temperature}°C masih di bawah 28°C.`;
+          snapshot.temperature > podLimits.tempMax
+            ? `Suhu kanopi tinggi (${snapshot.temperature}°C > ${podLimits.tempMax}°C, VPD ${snapshot.vpdKpa} kPa).`
+            : `VPD di luar batas (${snapshot.vpdKpa} kPa) meski suhu ${snapshot.temperature}°C masih di bawah ${podLimits.tempMax}°C.`;
 
         if (mode === 'manual') {
           const approvalId = `apr-${Date.now()}`;
@@ -874,7 +893,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         mandorVerdict: 'noop',
       });
     },
-    [executeDoseWithInterlock, pushLog, recordAgentRun],
+    [activePod.ppmMax, activePod.ppmMin, activePod.tempMax, executeDoseWithInterlock, pushLog, recordAgentRun],
   );
 
   const runAgentTick = useCallback(() => {
@@ -885,8 +904,16 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       cooldownRemaining,
       sensorAnomaly,
       doseDryRunLocked,
+      {
+        ppmMin: activePod.ppmMin,
+        ppmMax: activePod.ppmMax,
+        tempMax: activePod.tempMax,
+      },
     );
   }, [
+    activePod.ppmMax,
+    activePod.ppmMin,
+    activePod.tempMax,
     autonomyMode,
     cooldownRemaining,
     doseDryRunLocked,
@@ -895,59 +922,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     sensorAnomaly,
     telemetry,
   ]);
-
-  const triggerScenario = useCallback(
-    (next: SimScenario) => {
-      setScenario(next);
-      setUseSimulator(true);
-      setEvaporationAlert(next === 'evaporation');
-      setSensorAnomaly(next === 'sensor_anomaly');
-
-      const temp =
-        next === 'heatwave'
-          ? 33.0
-          : next === 'evaporation'
-            ? 29.8
-            : 26.2;
-      const hum =
-        next === 'heatwave'
-          ? 54
-          : next === 'evaporation'
-            ? 52
-            : 68;
-      const tds =
-        next === 'nutrient_low'
-          ? 450
-          : next === 'evaporation'
-            ? 1110
-            : next === 'sensor_anomaly'
-              ? 0
-              : 920;
-
-      const nextTelemetry: TelemetryState = {
-        ...telemetry,
-        tdsPpm: tds,
-        temperature: temp,
-        humidity: hum,
-        vpdKpa: computeVpdKpa(temp, hum),
-        fanOn: next === 'normal' ? false : telemetry.fanOn,
-        esp32Status: 'simulation',
-        source: 'sim',
-        updatedAt: formatTime(),
-      };
-
-      setTelemetry(nextTelemetry);
-      runAgentEvaluation(
-        nextTelemetry,
-        autonomyMode,
-        emergencyLocked,
-        cooldownRemaining,
-        next === 'sensor_anomaly',
-        doseDryRunLocked,
-      );
-    },
-    [autonomyMode, cooldownRemaining, doseDryRunLocked, emergencyLocked, runAgentEvaluation, telemetry],
-  );
 
   const approveCommand = useCallback(
     (id: string) => {
@@ -1122,11 +1096,11 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   );
 
   const acknowledgeEvaporationTopUp = useCallback(() => {
+    const midPpm = Math.round((activePod.ppmMin + activePod.ppmMax) / 2);
     setEvaporationAlert(false);
-    setScenario('normal');
     setTelemetry((prev) => ({
       ...prev,
-      tdsPpm: 920,
+      tdsPpm: midPpm,
       temperature: 26.2,
       humidity: 68,
       vpdKpa: computeVpdKpa(26.2, 68),
@@ -1140,7 +1114,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       status: 'executed',
       note: 'Pengguna mengonfirmasi penambahan air tawar manual pasca penguapan',
     });
-  }, [pushLog]);
+  }, [activePod.ppmMax, activePod.ppmMin, pushLog]);
 
   const resetDryRunLock = useCallback(() => {
     setDoseDryRunLocked(false);
@@ -1154,17 +1128,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       note: 'Kunci Anti Dry-Run dibuka setelah pengecekan botol stok AB Mix',
     });
   }, [pushLog]);
-
-  const simulateDryRunCheck = useCallback((): { ok: boolean; message: string } => {
-    if (emergencyLocked || doseDryRunLocked || cooldownRemaining > 0) {
-      return { ok: false, message: 'Tidak bisa uji Dry-Run saat E-Stop, Cooldown, atau sudah terkunci.' };
-    }
-    executeDoseWithInterlock(2, 'user', 'executed', 'Uji dosis botol kosong (Simulasi Dry-Run)', true);
-    return {
-      ok: true,
-      message: 'Simulasi dosing botol kosong berjalan — jika +15 ppm gagal 2×, Mandor mengunci Pompa 2.',
-    };
-  }, [cooldownRemaining, doseDryRunLocked, emergencyLocked, executeDoseWithInterlock]);
 
   const triggerEmergencyStop = useCallback(() => {
     if (activePod.role === 'viewer') return;
@@ -1221,12 +1184,61 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         claimCode: null,
         paired: false,
         role: 'owner',
+        ppmMin: PRD_LIMITS.targetPpmMin,
+        ppmMax: PRD_LIMITS.targetPpmMax,
+        tempMax: PRD_LIMITS.targetTempMax,
+        tdsCalFactor: 1.0,
         members: [{ id: `m-${Date.now()}`, email: user.email, role: 'owner' }],
       };
       setPods((prev) => [...prev, newPod]);
       setActivePodId(newPod.id);
     },
     [pods.length, user.email],
+  );
+
+  const updatePodConfig = useCallback(
+    (config: {
+      ppmMin: number;
+      ppmMax: number;
+      tempMax: number;
+      tdsCalFactor: number;
+    }): { ok: boolean; message: string } => {
+      if (activePod.role === 'viewer') {
+        return { ok: false, message: 'Peran Viewer hanya read-only. Hubungi Owner pod.' };
+      }
+      const ppmMin = clamp(Math.round(config.ppmMin), 400, 1400);
+      const ppmMax = clamp(Math.round(config.ppmMax), 500, 1600);
+      const tempMax = clamp(Number(config.tempMax.toFixed(1)), 22, 34);
+      const tdsCalFactor = clamp(Number(config.tdsCalFactor.toFixed(2)), 0.75, 1.25);
+
+      if (ppmMin >= ppmMax - 40) {
+        return { ok: false, message: 'Target PPM Max harus minimal 40 ppm lebih tinggi dari PPM Min.' };
+      }
+
+      const prevCal = activePod.tdsCalFactor || 1.0;
+      setPods((prev) =>
+        prev.map((pod) =>
+          pod.id === activePodId
+            ? { ...pod, ppmMin, ppmMax, tempMax, tdsCalFactor }
+            : pod,
+        ),
+      );
+      setTelemetry((prev) => ({
+        ...prev,
+        tdsPpm: clamp(Math.round((prev.tdsPpm / prevCal) * tdsCalFactor), 0, 1500),
+        updatedAt: formatTime(),
+      }));
+      pushLog({
+        target: 'all',
+        label: 'Kalibrasi & Agronomi',
+        durationSec: 0,
+        triggeredBy: 'user',
+        status: 'executed',
+        note: `${activePod.name}: Target ${ppmMin}–${ppmMax} ppm, Suhu ≤ ${tempMax}°C, Kalibrasi TDS ${tdsCalFactor.toFixed(2)}×`,
+      });
+      return { ok: true, message: 'Konfigurasi target & kalibrasi TDS berhasil disimpan.' };
+    },
+    [activePod.name, activePod.role, activePod.tdsCalFactor, activePodId, pushLog],
   );
 
   const claimDevice = useCallback(
@@ -1293,21 +1305,80 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const registerDemo = useCallback((email: string, fullName: string) => {
+    const cleanEmail = email.trim().toLowerCase() || 'petani@farmcrew.id';
+    const cleanName = fullName.trim() || cleanEmail.split('@')[0] || 'Petani Baru';
+    setUser({
+      id: `usr-${Date.now()}`,
+      email: cleanEmail,
+      fullName: cleanName,
+      authenticated: true,
+    });
+  }, []);
+
   const signOut = useCallback(() => {
     setUser((prev) => ({ ...prev, authenticated: false }));
   }, []);
 
   const healthScore = useMemo(
-    () => computeHealthScore(telemetry, emergencyLocked, sensorAnomaly),
-    [emergencyLocked, sensorAnomaly, telemetry],
+    () =>
+      computeHealthScore(telemetry, emergencyLocked, sensorAnomaly, {
+        ppmMin: activePod.ppmMin,
+        ppmMax: activePod.ppmMax,
+        tempMax: activePod.tempMax,
+      }),
+    [activePod.ppmMax, activePod.ppmMin, activePod.tempMax, emergencyLocked, sensorAnomaly, telemetry],
+  );
+
+  const avatarStates: AgentAvatarStates = useMemo(
+    () => ({
+      pengamat: sensorAnomaly ? 'alert' : activePod.paired ? 'scanning' : 'idle',
+      agronom:
+        sensorAnomaly || emergencyLocked
+          ? 'idle'
+          : evaporationAlert
+            ? 'alert'
+            : latestAgentRun.mandorVerdict === 'noop'
+              ? 'idle'
+              : 'thinking',
+      operator: emergencyLocked
+        ? 'blocked'
+        : telemetry.pumpDoseOn || telemetry.pumpCircOn
+          ? 'acting'
+          : pendingApprovals.length > 0
+            ? 'waiting_approval'
+            : 'idle',
+      mandor:
+        emergencyLocked ||
+        doseDryRunLocked ||
+        sensorAnomaly ||
+        latestAgentRun.mandorVerdict === 'blocked'
+          ? 'blocked'
+          : pendingApprovals.length > 0
+            ? 'waiting_approval'
+            : latestAgentRun.mandorVerdict === 'approved'
+              ? 'approved'
+              : 'idle',
+    }),
+    [
+      activePod.paired,
+      doseDryRunLocked,
+      emergencyLocked,
+      evaporationAlert,
+      latestAgentRun.mandorVerdict,
+      pendingApprovals.length,
+      sensorAnomaly,
+      telemetry.pumpCircOn,
+      telemetry.pumpDoseOn,
+    ],
   );
 
   const netpots: NetpotItem[] = useMemo(() => {
     const isOptimal =
       !sensorAnomaly &&
-      telemetry.tdsPpm >= 800 &&
-      telemetry.tdsPpm <= 1050 &&
-      telemetry.temperature <= 28;
+      telemetry.tdsPpm >= activePod.ppmMin &&
+      telemetry.tdsPpm <= activePod.ppmMax &&
+      telemetry.temperature <= activePod.tempMax;
     const baseScore = isOptimal ? 95 : 72;
     return Array.from({ length: PRD_LIMITS.netpotCount }, (_, idx) => {
       const score = clamp(baseScore + (idx % 2 === 0 ? 2 : -3), 45, 99);
@@ -1319,7 +1390,14 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         status: isOptimal ? 'optimal' : 'attention',
       };
     });
-  }, [sensorAnomaly, telemetry.tdsPpm, telemetry.temperature]);
+  }, [
+    activePod.ppmMax,
+    activePod.ppmMin,
+    activePod.tempMax,
+    sensorAnomaly,
+    telemetry.tdsPpm,
+    telemetry.temperature,
+  ]);
 
   const value: FarmCrewContextValue = {
     user,
@@ -1327,14 +1405,12 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     activePod,
     telemetry,
     autonomyMode,
-    scenario,
     emergencyLocked,
     evaporationAlert,
     sensorAnomaly,
     doseDryRunLocked,
     dryRunFailures,
     serverUrl,
-    useSimulator,
     cooldownRemaining,
     interlockRemaining,
     healthScore,
@@ -1342,6 +1418,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     telemetryHistory,
     agentHistory,
     latestAgentRun,
+    avatarStates,
     pendingApprovals,
     logs,
     quickSheetOpen,
@@ -1350,21 +1427,20 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     setPodSheetOpen,
     setAutonomyMode,
     setServerUrl,
-    setUseSimulator,
     switchPod,
     createPod,
+    updatePodConfig,
     claimDevice,
     inviteMember,
     signInDemo,
+    registerDemo,
     signOut,
-    triggerScenario,
     runAgentTick,
     approveCommand,
     rejectCommand,
     triggerManualActuator,
     acknowledgeEvaporationTopUp,
     resetDryRunLock,
-    simulateDryRunCheck,
     triggerEmergencyStop,
     clearEmergencyLock,
   };

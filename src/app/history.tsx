@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
@@ -12,14 +12,60 @@ type LogFilter = 'all' | 'agent' | 'user' | 'blocked';
 
 export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
-  const { logs } = useFarmCrew();
+  const { activePod, logs } = useFarmCrew();
   const [filter, setFilter] = useState<LogFilter>('all');
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   const filteredLogs = useMemo(() => {
     if (filter === 'all') return logs;
     if (filter === 'blocked') return logs.filter((l) => l.status === 'blocked' || l.status === 'rejected');
     return logs.filter((l) => l.triggeredBy === filter);
   }, [filter, logs]);
+
+  const handleExportCsv = async () => {
+    const escapeCsv = (val: string | number) =>
+      `"${String(val).replace(/"/g, '""')}"`;
+    const header = 'timestamp,pod,target,label,duration_sec,triggered_by,status,note';
+    const rows = filteredLogs.map((l) =>
+      [
+        l.timestamp,
+        activePod.name,
+        l.target,
+        l.label,
+        l.durationSec,
+        l.triggeredBy,
+        l.status,
+        l.note,
+      ]
+        .map(escapeCsv)
+        .join(','),
+    );
+    const csv = [header, ...rows].join('\n');
+
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `farmcrew-logs-${activePod.id}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      setExportStatus(`Berhasil mengunduh ${filteredLogs.length} baris log CSV.`);
+      return;
+    }
+
+    try {
+      await Share.share({
+        title: `FarmCrew Audit Logs (${activePod.name})`,
+        message: csv,
+      });
+      setExportStatus(`Log CSV (${filteredLogs.length} baris) siap dibagikan.`);
+    } catch {
+      setExportStatus('Gagal membagikan file CSV.');
+    }
+  };
 
   return (
     <View style={styles.root}>
@@ -35,12 +81,27 @@ export default function HistoryScreen() {
             paddingBottom: Math.max(insets.bottom + 104, 118),
           },
         ]}>
-        <View style={styles.header}>
-          <Text style={styles.screenTitle}>Riwayat Aktuator</Text>
-          <Text style={styles.screenSub}>
-            Menampilkan {filteredLogs.length} dari maks 20 log aktivitas terakhir
-          </Text>
+        <View style={styles.headerRow}>
+          <View style={styles.header}>
+            <Text style={styles.screenTitle}>Riwayat Aktuator</Text>
+            <Text style={styles.screenSub}>
+              Menampilkan {filteredLogs.length} dari maks 20 log aktivitas terakhir
+            </Text>
+          </View>
+          <Pressable
+            onPress={handleExportCsv}
+            style={({ pressed }) => [styles.csvBtn, FarmShadow, pressed && { opacity: 0.85 }]}>
+            <Ionicons name="download-outline" size={14} color={FarmColors.emeraldDark} />
+            <Text style={styles.csvBtnText}>Ekspor CSV</Text>
+          </Pressable>
         </View>
+
+        {exportStatus ? (
+          <View style={styles.exportBanner}>
+            <Ionicons name="checkmark-circle-outline" size={14} color={FarmColors.emeraldDark} />
+            <Text style={styles.exportBannerText}>{exportStatus}</Text>
+          </View>
+        ) : null}
 
         {/* Pill filter track */}
         <View style={[styles.filterTrack, FarmShadow]}>
@@ -154,8 +215,49 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     gap: 12,
   },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
   header: {
+    flex: 1,
     gap: 2,
+  },
+  csvBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: FarmRadius.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+  },
+  csvBtnText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
+  },
+  exportBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(218, 248, 184, 0.75)',
+    borderRadius: FarmRadius.sm,
+    borderWidth: 1,
+    borderColor: FarmColors.limeMid,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  exportBannerText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
   },
   screenTitle: {
     fontFamily: FarmFonts.sans,

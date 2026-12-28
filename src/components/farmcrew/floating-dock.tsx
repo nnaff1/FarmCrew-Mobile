@@ -124,7 +124,7 @@ export function FloatingDock() {
       <Pressable
         onPress={() => setQuickSheetOpen(true)}
         accessibilityRole="button"
-        accessibilityLabel="Buka Aksi Cepat & Simulasi Agen AI"
+        accessibilityLabel="Buka Aksi Cepat & Kontrol"
         style={({ pressed }) => [
           styles.centerButtonWrap,
           DockShadow,

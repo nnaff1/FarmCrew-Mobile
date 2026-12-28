@@ -6,7 +6,7 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from '
 
 import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
 import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
-import { SimScenario, useFarmCrew } from '@/store/farmcrew-store';
+import { useFarmCrew } from '@/store/farmcrew-store';
 
 const DOSE_OPTIONS = [1, 2, 3, 5, 6] as const;
 
@@ -17,9 +17,6 @@ export function QuickActionSheet() {
     setQuickSheetOpen,
     runAgentTick,
     triggerManualActuator,
-    triggerScenario,
-    simulateDryRunCheck,
-    scenario,
     cooldownRemaining,
     interlockRemaining,
     telemetry,
@@ -42,26 +39,14 @@ export function QuickActionSheet() {
     setFeedback({ ok: res.ok, text: res.message });
   };
 
-  const handleScenario = (next: SimScenario) => {
-    triggerScenario(next);
-    const messages: Record<SimScenario, string> = {
-      normal: 'Simulasi: Profil Normal (920 ppm, 26.2°C, VPD 1.09 kPa).',
-      nutrient_low: 'Simulasi: Nutrient Low (450 ppm) — 4 Agen AI mengevaluasi.',
-      heatwave: 'Simulasi: Heatwave (33°C) — 4 Agen AI mengevaluasi.',
-      evaporation: 'Simulasi: Penguapan (1110 ppm, 29.8°C) — Top-Up Air Alert aktif.',
-      sensor_anomaly: 'Simulasi: Anomali Sensor (0 ppm) — Mandor blokir eksekusi.',
-    };
-    setFeedback({ ok: next !== 'sensor_anomaly', text: messages[next] });
-  };
-
   const isMandorTest = doseDuration > PRD_LIMITS.maxDoseSec;
-  const estGainPpm = doseDuration * 55;
+  const estGainPpm = Math.round(doseDuration * 55 * activePod.tdsCalFactor);
   const projectedPpm = Math.min(1300, telemetry.tdsPpm + estGainPpm);
-  const projectedOverdose = !isMandorTest && projectedPpm > PRD_LIMITS.targetPpmMax;
+  const projectedOverdose = !isMandorTest && projectedPpm > activePod.ppmMax;
   const projectedSafe =
     !isMandorTest &&
-    projectedPpm >= PRD_LIMITS.targetPpmMin &&
-    projectedPpm <= PRD_LIMITS.targetPpmMax;
+    projectedPpm >= activePod.ppmMin &&
+    projectedPpm <= activePod.ppmMax;
 
   const cooldownPct = Math.round((cooldownRemaining / PRD_LIMITS.cooldownSec) * 100);
   const interlockPct = Math.round((interlockRemaining / PRD_LIMITS.interlockCircSec) * 100);
@@ -97,7 +82,7 @@ export function QuickActionSheet() {
 
               <View style={styles.headerRow}>
                 <View>
-                  <Text style={styles.title}>Aksi Cepat & Simulator</Text>
+                  <Text style={styles.title}>Aksi Cepat & Kontrol</Text>
                   <Text style={styles.subtitle}>
                     {activePod.name} • 4 Kanal Relay & Agen AI
                   </Text>
@@ -305,42 +290,6 @@ export function QuickActionSheet() {
                   <Text style={styles.actionSub}>
                     {telemetry.lightOn ? '10W: ON' : '10W: OFF'}
                   </Text>
-                </Pressable>
-              </View>
-
-              {/* PRD v2.0 Scenario Simulator */}
-              <Text style={styles.sectionLabel}>Scenario Simulator (PRD v2.0)</Text>
-              <View style={styles.scenarioGrid}>
-                {(
-                  [
-                    { key: 'normal', label: 'Normal', sub: '920 ppm' },
-                    { key: 'nutrient_low', label: 'Nutrient Low', sub: '450 ppm' },
-                    { key: 'heatwave', label: 'Heatwave', sub: '33°C' },
-                    { key: 'evaporation', label: 'Penguapan', sub: '1110 ppm' },
-                    { key: 'sensor_anomaly', label: 'Anomali', sub: 'TDS 0' },
-                  ] as const
-                ).map((item) => {
-                  const active = scenario === item.key;
-                  return (
-                    <Pressable
-                      key={item.key}
-                      onPress={() => handleScenario(item.key)}
-                      style={[styles.scenarioChip, active && styles.scenarioChipActive]}>
-                      <Text style={[styles.scenarioTitle, active && styles.scenarioTitleActive]}>
-                        {item.label}
-                      </Text>
-                      <Text style={styles.scenarioSub}>{item.sub}</Text>
-                    </Pressable>
-                  );
-                })}
-                <Pressable
-                  onPress={() => {
-                    const res = simulateDryRunCheck();
-                    setFeedback({ ok: res.ok, text: res.message });
-                  }}
-                  style={styles.scenarioChip}>
-                  <Text style={styles.scenarioTitle}>Uji Dry-Run</Text>
-                  <Text style={styles.scenarioSub}>Botol Kosong</Text>
                 </Pressable>
               </View>
 
@@ -644,41 +593,6 @@ const styles = StyleSheet.create({
   progressFill: {
     height: '100%',
     borderRadius: 2,
-  },
-  scenarioGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  scenarioChip: {
-    width: '31.5%',
-    backgroundColor: 'rgba(255, 255, 255, 0.40)',
-    borderRadius: FarmRadius.md,
-    paddingVertical: 9,
-    paddingHorizontal: 6,
-    borderWidth: 1.2,
-    borderColor: 'rgba(255, 255, 255, 0.84)',
-    alignItems: 'center',
-  },
-  scenarioChipActive: {
-    backgroundColor: 'rgba(206, 246, 166, 0.66)',
-    borderColor: FarmColors.limeMid,
-  },
-  scenarioTitle: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: FarmColors.ink,
-  },
-  scenarioTitleActive: {
-    color: FarmColors.emeraldDark,
-  },
-  scenarioSub: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10,
-    fontWeight: '600',
-    color: FarmColors.inkSecondary,
-    marginTop: 2,
   },
   eStopBtn: {
     marginTop: 4,
