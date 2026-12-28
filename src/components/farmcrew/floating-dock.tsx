@@ -108,14 +108,16 @@ export function FloatingDock() {
     <View pointerEvents="box-none" style={[styles.wrapper, { bottom: bottomOffset }]}>
       <View style={[styles.pillContainer, DockShadow]}>
         <LiquidGlassSurface
-          intensity={84}
-          tintColor="rgba(255, 255, 255, 0.24)"
+          intensity={72}
+          glassStyle="regular"
+          tintColor="rgba(255, 255, 255, 0.16)"
           sheenColors={[
-            'rgba(255, 255, 255, 0.62)',
-            'rgba(255, 255, 255, 0.20)',
-            'rgba(255, 255, 255, 0.42)',
+            'rgba(255, 255, 255, 0.72)',
+            'rgba(255, 255, 255, 0.14)',
+            'rgba(255, 255, 255, 0.04)',
+            'rgba(255, 255, 255, 0.36)',
           ]}
-          androidFallbackColor="rgba(255, 255, 255, 0.90)"
+          androidFallbackColor="rgba(248, 252, 246, 0.84)"
           style={styles.pillBlur}>
           {dockContent}
         </LiquidGlassSurface>
@@ -130,21 +132,32 @@ export function FloatingDock() {
           DockShadow,
           pressed && styles.centerButtonPressed,
         ]}>
-        <LinearGradient
-          colors={
-            emergencyLocked
-              ? ['#EF4444', '#B91C1C']
-              : [FarmColors.limeBright, FarmColors.emeraldDeep]
-          }
-          start={{ x: 0.15, y: 0.1 }}
-          end={{ x: 0.85, y: 0.9 }}
-          style={styles.centerButtonGradient}>
-          <Ionicons
-            name={emergencyLocked ? 'warning' : 'scan-outline'}
-            size={24}
-            color="#FFFFFF"
-          />
-        </LinearGradient>
+        <LiquidGlassSurface
+          intensity={70}
+          tintColor="rgba(255, 255, 255, 0.22)"
+          sheenColors={[
+            'rgba(255, 255, 255, 0.75)',
+            'rgba(255, 255, 255, 0.18)',
+            'rgba(255, 255, 255, 0.38)',
+          ]}
+          androidFallbackColor="rgba(255, 255, 255, 0.78)"
+          style={styles.centerButtonRing}>
+          <LinearGradient
+            colors={
+              emergencyLocked
+                ? ['#EF4444', '#B91C1C']
+                : [FarmColors.limeBright, FarmColors.emeraldDeep]
+            }
+            start={{ x: 0.15, y: 0.1 }}
+            end={{ x: 0.85, y: 0.9 }}
+            style={styles.centerButtonGradient}>
+            <Ionicons
+              name={emergencyLocked ? 'warning' : 'scan-outline'}
+              size={24}
+              color="#FFFFFF"
+            />
+          </LinearGradient>
+        </LiquidGlassSurface>
       </Pressable>
     </View>
   );
@@ -164,8 +177,8 @@ const styles = StyleSheet.create({
     maxWidth: 520,
     borderRadius: 34,
     overflow: 'hidden',
-    borderWidth: 1.2,
-    borderColor: 'rgba(255, 255, 255, 0.94)',
+    borderWidth: 1.3,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
   },
   pillBlur: {
     borderRadius: 34,
@@ -191,12 +204,15 @@ const styles = StyleSheet.create({
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 3,
+    paddingHorizontal: 13,
+    paddingVertical: 4,
     borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
   iconBoxActive: {
-    backgroundColor: 'rgba(125, 209, 36, 0.18)',
+    backgroundColor: 'rgba(218, 248, 184, 0.42)',
+    borderColor: 'rgba(255, 255, 255, 0.90)',
   },
   badgeDot: {
     position: 'absolute',
@@ -227,12 +243,18 @@ const styles = StyleSheet.create({
   },
   centerButtonWrap: {
     position: 'absolute',
-    top: -15,
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    padding: 3.5,
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    top: -16,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    overflow: 'hidden',
+    borderWidth: 1.4,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+  },
+  centerButtonRing: {
+    flex: 1,
+    borderRadius: 32,
+    padding: 4,
   },
   centerButtonPressed: {
     transform: [{ scale: 0.94 }],

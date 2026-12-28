@@ -71,7 +71,8 @@ export const DockShadow = Platform.select({
     elevation: 10,
   },
   default: {
-    boxShadow: '0px 14px 34px rgba(10, 32, 17, 0.16)',
+    boxShadow:
+      '0px 14px 36px rgba(10, 32, 17, 0.16), inset 0px 1.5px 1px rgba(255, 255, 255, 0.94), inset 0px -1px 1px rgba(255, 255, 255, 0.45)',
   },
 });
 

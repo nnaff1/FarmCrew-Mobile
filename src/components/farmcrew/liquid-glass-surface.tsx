@@ -77,7 +77,11 @@ export function LiquidGlassSurface({
       <BlurView
         intensity={intensity}
         tint="default"
-        style={[styles.base, style]}>
+        style={[
+          styles.base,
+          Platform.OS === 'web' && { backgroundColor: tintColor },
+          style,
+        ]}>
         {specularOverlay}
         {children}
       </BlurView>

@@ -44,8 +44,6 @@ export default function StatusScreen() {
     setPodSheetOpen,
     acknowledgeEvaporationTopUp,
     resetDryRunLock,
-    triggerEmergencyStop,
-    clearEmergencyLock,
   } = useFarmCrew();
 
   const [activeFocus, setActiveFocus] = useState<HeroFocusKey>('canopy');
@@ -90,8 +88,6 @@ export default function StatusScreen() {
         ? 'Transpirasi Tinggi (>1.5)'
         : 'Optimal 0.4–1.5 kPa';
 
-  const isViewer = activePod.role === 'viewer';
-
   const pillTrackContent = (
     <View style={styles.pillTrackInner}>
       {FOCUS_PILLS.map((pill) => {
@@ -123,105 +119,62 @@ export default function StatusScreen() {
     <View style={styles.root}>
       <AtmosphericBackdrop />
 
-      {/* Sticky Top Bar (PRD v2.0 Sec 9.2): Active Pod + ESP32 Status + Sticky E-STOP */}
-      <View style={[styles.stickyTopWrap, { paddingTop: Math.max(insets.top + 8, 14) }]}>
-        <LiquidGlassSurface
-          intensity={80}
-          tintColor="rgba(255, 255, 255, 0.24)"
-          sheenColors={[
-            'rgba(255, 255, 255, 0.62)',
-            'rgba(255, 255, 255, 0.16)',
-            'rgba(255, 255, 255, 0.34)',
-          ]}
-          androidFallbackColor="rgba(244, 249, 241, 0.90)"
-          style={styles.stickyTopGlass}>
-          <View style={styles.header}>
-            <Pressable
-              onPress={() => setPodSheetOpen(true)}
-              style={styles.headerTitleArea}>
-              <View style={styles.titleRow}>
-                <Text style={styles.tankTitle} numberOfLines={1}>
-                  {activePod.name}
-                </Text>
-                <Ionicons name="chevron-down" size={16} color={FarmColors.ink} />
-              </View>
-
-              <View style={styles.metaChipRow}>
-                <View style={styles.statusGlassChip}>
-                  <View style={[styles.connDot, { backgroundColor: connDotColor }]} />
-                  <Text style={styles.subtitleText} numberOfLines={1}>
-                    {connLabel}
-                  </Text>
-                  <Text style={styles.subtitleDivider}>•</Text>
-                  <Text style={styles.subtitleMode}>
-                    {autonomyMode.charAt(0).toUpperCase() + autonomyMode.slice(1)}
-                  </Text>
-                </View>
-
-                <View style={styles.pairPillBtn}>
-                  <Ionicons
-                    name={activePod.paired ? 'hardware-chip-outline' : 'add'}
-                    size={12}
-                    color={FarmColors.emeraldDark}
-                  />
-                  <Text style={styles.pairPillText}>
-                    {activePod.paired ? activePod.claimCode : 'Alat'}
-                  </Text>
-                </View>
-              </View>
-            </Pressable>
-
-            <View style={styles.headerRightActions}>
-              <Pressable
-                disabled={isViewer}
-                onPress={emergencyLocked ? clearEmergencyLock : triggerEmergencyStop}
-                accessibilityLabel={emergencyLocked ? 'Pulihkan sistem dari Emergency Stop' : 'Aktifkan Emergency Stop'}
-                style={({ pressed }) => [
-                  styles.stickyEstopBtn,
-                  emergencyLocked && styles.stickyEstopRecoverBtn,
-                  isViewer && { opacity: 0.48 },
-                  pressed && { opacity: 0.84 },
-                ]}>
-                <Ionicons
-                  name={emergencyLocked ? 'lock-open-outline' : 'hand-left'}
-                  size={14}
-                  color="#FFFFFF"
-                />
-                <Text style={styles.stickyEstopText}>
-                  {emergencyLocked ? 'Pulihkan' : 'E-STOP'}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => router.push('/agents')}
-                accessibilityLabel="Lihat persetujuan tertunda dan penalaran agen"
-                style={({ pressed }) => [styles.bellOuter, FarmShadow, pressed && { opacity: 0.78 }]}>
-                <LiquidGlassSurface
-                  intensity={76}
-                  tintColor="rgba(255, 255, 255, 0.24)"
-                  androidFallbackColor="rgba(255, 255, 255, 0.78)"
-                  style={styles.bellInner}>
-                  <Ionicons name="notifications-outline" size={18} color={FarmColors.ink} />
-                </LiquidGlassSurface>
-                {(pendingApprovals.length > 0 || emergencyLocked || evaporationAlert || doseDryRunLocked || sensorAnomaly) && (
-                  <View style={styles.bellBadgeDot} />
-                )}
-              </Pressable>
-            </View>
-          </View>
-        </LiquidGlassSurface>
-      </View>
-
       <ScrollView
         style={styles.scrollView}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: 10,
+            paddingTop: Math.max(insets.top + 12, 22),
             paddingBottom: Math.max(insets.bottom + 106, 120),
           },
         ]}>
+        {/* Minimal Transparent Top Header */}
+        <View style={styles.header}>
+          <Pressable
+            onPress={() => setPodSheetOpen(true)}
+            style={styles.headerTitleArea}>
+            <View style={styles.titleRow}>
+              <Text style={styles.tankTitle} numberOfLines={1}>
+                {activePod.name}
+              </Text>
+              <Ionicons name="chevron-down" size={18} color={FarmColors.ink} />
+            </View>
+
+            <View style={styles.metaLine}>
+              <View style={[styles.connDot, { backgroundColor: connDotColor }]} />
+              <Text style={styles.subtitleText} numberOfLines={1}>
+                {connLabel}
+              </Text>
+              <View style={styles.metaSeparator} />
+              <Text style={styles.subtitleMode} numberOfLines={1}>
+                {autonomyMode.charAt(0).toUpperCase() + autonomyMode.slice(1)}
+                {activePod.paired && activePod.claimCode ? ` • ${activePod.claimCode}` : ''}
+              </Text>
+            </View>
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/agents')}
+            accessibilityLabel="Lihat persetujuan tertunda dan penalaran agen"
+            style={({ pressed }) => [styles.bellOuter, FarmShadow, pressed && { opacity: 0.78 }]}>
+            <LiquidGlassSurface
+              intensity={74}
+              tintColor="rgba(255, 255, 255, 0.26)"
+              sheenColors={[
+                'rgba(255, 255, 255, 0.72)',
+                'rgba(255, 255, 255, 0.18)',
+                'rgba(255, 255, 255, 0.42)',
+              ]}
+              androidFallbackColor="rgba(255, 255, 255, 0.84)"
+              style={styles.bellInner}>
+              <Ionicons name="notifications-outline" size={20} color={FarmColors.ink} />
+            </LiquidGlassSurface>
+            {(pendingApprovals.length > 0 || emergencyLocked || evaporationAlert || doseDryRunLocked || sensorAnomaly) && (
+              <View style={styles.bellBadgeDot} />
+            )}
+          </Pressable>
+        </View>
         {/* Botanical Pakcoy Specimen Hero + Circular Tank Health Gauge */}
         <PakcoyHero
           healthScore={healthScore}
@@ -629,131 +582,67 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     gap: 12,
   },
-  stickyTopWrap: {
-    paddingHorizontal: 14,
-    paddingBottom: 6,
-    zIndex: 20,
-  },
-  stickyTopGlass: {
-    borderRadius: 22,
-    borderWidth: 1.2,
-    borderColor: 'rgba(255, 255, 255, 0.90)',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 12,
+    marginBottom: 4,
   },
   headerTitleArea: {
     flex: 1,
     minWidth: 0,
-    gap: 4,
+    gap: 3,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   tankTitle: {
     fontFamily: FarmFonts.sans,
-    fontSize: 17,
+    fontSize: 21,
     fontWeight: '600',
     color: FarmColors.ink,
-    letterSpacing: -0.3,
+    letterSpacing: -0.4,
     flexShrink: 1,
   },
-  metaChipRow: {
+  metaLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 5,
-  },
-  statusGlassChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(255, 255, 255, 0.56)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.88)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: FarmRadius.pill,
+    gap: 7,
   },
   connDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   subtitleText: {
     fontFamily: FarmFonts.sans,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: FarmColors.ink,
-  },
-  subtitleDivider: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 10,
-    color: FarmColors.inkMuted,
-  },
-  subtitleMode: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '500',
     color: FarmColors.inkSecondary,
   },
-  headerRightActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
+  metaSeparator: {
+    width: 1,
+    height: 11,
+    backgroundColor: 'rgba(15, 28, 19, 0.18)',
   },
-  pairPillBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: 'rgba(218, 248, 184, 0.78)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.90)',
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: FarmRadius.pill,
-  },
-  pairPillText: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10,
-    fontWeight: '600',
-    color: FarmColors.emeraldDark,
-  },
-  stickyEstopBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: FarmColors.dotDanger,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    borderRadius: 13,
-  },
-  stickyEstopRecoverBtn: {
-    backgroundColor: FarmColors.ink,
-  },
-  stickyEstopText: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#FFFFFF',
-    letterSpacing: 0.3,
+  subtitleMode: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 12,
+    fontWeight: '500',
+    color: FarmColors.inkSecondary,
   },
   bellOuter: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+    width: 44,
+    height: 44,
+    borderRadius: 15,
     overflow: 'hidden',
-    borderWidth: 1,
+    borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.94)',
     position: 'relative',
+    flexShrink: 0,
   },
   bellInner: {
     flex: 1,
@@ -762,10 +651,10 @@ const styles = StyleSheet.create({
   },
   bellBadgeDot: {
     position: 'absolute',
-    top: 7,
-    right: 8,
-    width: 7,
-    height: 7,
+    top: 9,
+    right: 10,
+    width: 8,
+    height: 8,
     borderRadius: 4,
     backgroundColor: FarmColors.dangerBg,
     borderWidth: 1.5,

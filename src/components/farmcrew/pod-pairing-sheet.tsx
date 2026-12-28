@@ -19,6 +19,7 @@ export function PodPairingSheet() {
   } = useFarmCrew();
 
   const [claimInput, setClaimInput] = useState('FC-8492');
+  const [showNewPod, setShowNewPod] = useState(false);
   const [newPodName, setNewPodName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<PodRole>('operator');
@@ -37,7 +38,10 @@ export function PodPairingSheet() {
     if (busy) return;
     setBusy(true);
     const res = await createPod(newPodName);
-    if (res.ok) setNewPodName('');
+    if (res.ok) {
+      setNewPodName('');
+      setShowNewPod(false);
+    }
     setFeedback({ ok: res.ok, text: res.message });
     setBusy(false);
   };
@@ -125,6 +129,37 @@ export function PodPairingSheet() {
                     </Pressable>
                   );
                 })}
+
+                <Pressable
+                  onPress={() => setShowNewPod((prev) => !prev)}
+                  style={({ pressed }) => [styles.addOtherRow, pressed && { opacity: 0.78 }]}>
+                  <View style={styles.addOtherCircle}>
+                    <Ionicons
+                      name={showNewPod ? 'close' : 'add'}
+                      size={18}
+                      color={FarmColors.emeraldDark}
+                    />
+                  </View>
+                  <Text style={styles.addOtherText}>Tambahkan Farm Pod lainnya</Text>
+                </Pressable>
+
+                {showNewPod ? (
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={newPodName}
+                      onChangeText={setNewPodName}
+                      placeholder="Nama kebun baru (mis. Pakcoy Balkon)"
+                      placeholderTextColor={FarmColors.inkMuted}
+                      style={[styles.input, { flex: 1, minWidth: 0 }]}
+                    />
+                    <Pressable
+                      disabled={busy}
+                      onPress={() => void handleCreatePod()}
+                      style={styles.secondaryBtn}>
+                      <Text style={styles.secondaryBtnText}>Buat</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
               </View>
 
               {/* + Hubungkan Alat (Zero-Friction Pairing) */}
@@ -140,21 +175,6 @@ export function PodPairingSheet() {
                 />
                 <Pressable disabled={busy} onPress={() => void handleClaim()} style={styles.actionBtn}>
                   <Text style={styles.actionBtnText}>Klaim Alat</Text>
-                </Pressable>
-              </View>
-
-              {/* Buat Kebun Baru */}
-              <Text style={styles.sectionLabel}>Buat Farm Pod Baru</Text>
-              <View style={styles.inlineRow}>
-                <TextInput
-                  value={newPodName}
-                  onChangeText={setNewPodName}
-                  placeholder="Nama kebun (mis. Pakcoy Balkon)"
-                  placeholderTextColor={FarmColors.inkMuted}
-                  style={[styles.input, { flex: 1, minWidth: 0 }]}
-                />
-                <Pressable disabled={busy} onPress={() => void handleCreatePod()} style={styles.secondaryBtn}>
-                  <Text style={styles.secondaryBtnText}>Buat</Text>
                 </Pressable>
               </View>
 
@@ -316,6 +336,33 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginTop: 4,
+  },
+  addOtherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: FarmRadius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.36)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.80)',
+  },
+  addOtherCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(206, 246, 166, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.90)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addOtherText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: FarmColors.ink,
   },
   podList: {
     gap: 8,
