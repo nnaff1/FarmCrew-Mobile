@@ -55,7 +55,6 @@ export default function AgentsScreen() {
     rejectCommand,
     resetDryRunLock,
     acknowledgeEvaporationTopUp,
-    setQuickSheetOpen,
   } = useFarmCrew();
 
   const verdictLabel =
@@ -75,6 +74,7 @@ export default function AgentsScreen() {
         : FarmColors.dotDanger;
 
   const recentRuns = agentHistory.slice(0, 4);
+  const isViewer = activePod.role === 'viewer';
 
   return (
     <View style={styles.root}>
@@ -156,25 +156,38 @@ export default function AgentsScreen() {
 
               <View style={styles.approvalActions}>
                 <Pressable
+                  disabled={isViewer}
                   onPress={() => rejectCommand(item.id)}
-                  style={({ pressed }) => [styles.rejectBtn, pressed && { opacity: 0.8 }]}>
+                  style={({ pressed }) => [
+                    styles.rejectBtn,
+                    isViewer && { opacity: 0.5 },
+                    pressed && { opacity: 0.8 },
+                  ]}>
                   <Text style={styles.rejectText}>Reject</Text>
                 </Pressable>
                 <Pressable
-                  disabled={emergencyLocked || (item.tool === 'dose_nutrient' && cooldownRemaining > 0)}
+                  disabled={
+                    isViewer ||
+                    emergencyLocked ||
+                    (item.tool === 'dose_nutrient' && cooldownRemaining > 0)
+                  }
                   onPress={() => approveCommand(item.id)}
                   style={({ pressed }) => [
                     styles.approveBtn,
-                    (emergencyLocked || (item.tool === 'dose_nutrient' && cooldownRemaining > 0)) && {
+                    (isViewer ||
+                      emergencyLocked ||
+                      (item.tool === 'dose_nutrient' && cooldownRemaining > 0)) && {
                       opacity: 0.5,
                     },
                     pressed && { opacity: 0.88 },
                   ]}>
                   <Ionicons name="checkmark-circle" size={16} color="#FFFFFF" />
                   <Text style={styles.approveText}>
-                    {item.tool === 'dose_nutrient' && cooldownRemaining > 0
-                      ? `Tunggu ${cooldownRemaining}d`
-                      : 'Approve & Execute'}
+                    {isViewer
+                      ? 'Viewer (Read-Only)'
+                      : item.tool === 'dose_nutrient' && cooldownRemaining > 0
+                        ? `Tunggu ${cooldownRemaining}d`
+                        : 'Approve & Execute'}
                   </Text>
                 </Pressable>
               </View>
@@ -239,7 +252,7 @@ export default function AgentsScreen() {
           </View>
         </GlassCard>
 
-        {/* Mandor Risk Gate Live Panel + Quick Manual Shortcut */}
+        {/* Mandor Risk Gate Live Panel */}
         <GlassCard>
           <View style={styles.traceHeader}>
             <View style={styles.cardHeaderRow}>
@@ -257,13 +270,6 @@ export default function AgentsScreen() {
               />
               <Text style={styles.cardLabel}>Gerbang Keamanan Mandor</Text>
             </View>
-
-            <Pressable
-              onPress={() => setQuickSheetOpen(true)}
-              style={({ pressed }) => [styles.manualShortcutPill, pressed && { opacity: 0.78 }]}>
-              <Ionicons name="flash-outline" size={13} color={FarmColors.emeraldDark} />
-              <Text style={styles.manualShortcutText}>Kontrol Manual</Text>
-            </Pressable>
           </View>
 
           <View style={styles.guardGrid}>
@@ -317,13 +323,19 @@ export default function AgentsScreen() {
           {(doseDryRunLocked || evaporationAlert) ? (
             <View style={styles.recoveryRow}>
               {doseDryRunLocked ? (
-                <Pressable onPress={resetDryRunLock} style={styles.recoveryChip}>
+                <Pressable
+                  disabled={isViewer || emergencyLocked}
+                  onPress={resetDryRunLock}
+                  style={[styles.recoveryChip, (isViewer || emergencyLocked) && { opacity: 0.5 }]}>
                   <Ionicons name="lock-open-outline" size={14} color={FarmColors.emeraldDark} />
                   <Text style={styles.recoveryChipText}>Buka Kunci Pompa 2</Text>
                 </Pressable>
               ) : null}
               {evaporationAlert ? (
-                <Pressable onPress={acknowledgeEvaporationTopUp} style={styles.recoveryChip}>
+                <Pressable
+                  disabled={isViewer || emergencyLocked}
+                  onPress={acknowledgeEvaporationTopUp}
+                  style={[styles.recoveryChip, (isViewer || emergencyLocked) && { opacity: 0.5 }]}>
                   <Ionicons name="water-outline" size={14} color={FarmColors.emeraldDark} />
                   <Text style={styles.recoveryChipText}>Konfirmasi Top-Up Air</Text>
                 </Pressable>
@@ -644,23 +656,6 @@ const styles = StyleSheet.create({
     color: FarmColors.inkSecondary,
     marginTop: 2,
     lineHeight: 17,
-  },
-  manualShortcutPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(206, 246, 166, 0.72)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.90)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: FarmRadius.pill,
-  },
-  manualShortcutText: {
-    fontFamily: FarmFonts.sans,
-    fontSize: 11,
-    fontWeight: '600',
-    color: FarmColors.emeraldDark,
   },
   guardGrid: {
     flexDirection: 'row',

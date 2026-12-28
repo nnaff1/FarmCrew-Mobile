@@ -38,6 +38,7 @@ export default function SettingsScreen() {
     activePod,
     telemetry,
     autonomyMode,
+    emergencyLocked,
     setAutonomyMode,
     updatePodConfig,
     serverUrl,
@@ -88,22 +89,32 @@ export default function SettingsScreen() {
         {/* Autonomy Mode Selector (PRD FR-05) */}
         <GlassCard>
           <View style={styles.cardHeaderRow}>
-            <View style={[styles.dot, { backgroundColor: FarmColors.dotOptimal }]} />
+            <View style={[styles.dot, { backgroundColor: emergencyLocked ? FarmColors.dotDanger : FarmColors.dotOptimal }]} />
             <Text style={styles.cardTitle}>Saklar Mode Otonomi</Text>
           </View>
+
+          {emergencyLocked ? (
+            <View style={styles.estopLockBanner}>
+              <Ionicons name="lock-closed" size={14} color={FarmColors.dotDanger} />
+              <Text style={styles.estopLockText}>
+                Terkunci EMERGENCY STOP — pulihkan sistem terlebih dahulu sebelum mengubah mode.
+              </Text>
+            </View>
+          ) : null}
 
           <View style={styles.modeList}>
             {MODES.map((m) => {
               const selected = autonomyMode === m.key;
+              const disabled = activePod.role === 'viewer' || emergencyLocked;
               return (
                 <Pressable
                   key={m.key}
-                  disabled={activePod.role === 'viewer'}
+                  disabled={disabled}
                   onPress={() => setAutonomyMode(m.key)}
                   style={[
                     styles.modeOption,
                     selected && styles.modeOptionSelected,
-                    activePod.role === 'viewer' && { opacity: 0.55 },
+                    disabled && { opacity: 0.55 },
                   ]}>
                   <View style={styles.modeTitleRow}>
                     <Text style={[styles.modeTitle, selected && styles.modeTitleSelected]}>
@@ -582,5 +593,25 @@ const styles = StyleSheet.create({
   saveFlexBtn: {
     flex: 1,
     marginTop: 0,
+  },
+  estopLockBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(254, 226, 226, 0.78)',
+    borderWidth: 1,
+    borderColor: FarmColors.dangerBorder,
+    borderRadius: FarmRadius.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  estopLockText: {
+    flex: 1,
+    fontFamily: FarmFonts.sans,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: FarmColors.dotDanger,
+    lineHeight: 16,
   },
 });

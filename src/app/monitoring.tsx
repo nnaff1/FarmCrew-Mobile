@@ -520,23 +520,34 @@ export default function MonitoringScreen() {
                 {pendingAction && !emergencyLocked ? (
                   <View style={styles.pendingBtnRow}>
                     <Pressable
+                      disabled={activePod.role === 'viewer'}
                       onPress={() => {
-                        rejectCommand(pendingAction.id);
-                        setScanStatus('Rekomendasi ditolak oleh pengguna.');
+                        const res = rejectCommand(pendingAction.id);
+                        setScanStatus(res.message);
                       }}
-                      style={({ pressed }) => [styles.rejectBtn, pressed && { opacity: 0.82 }]}>
+                      style={({ pressed }) => [
+                        styles.rejectBtn,
+                        activePod.role === 'viewer' && { opacity: 0.5 },
+                        pressed && { opacity: 0.82 },
+                      ]}>
                       <Text style={styles.rejectText}>Tolak</Text>
                     </Pressable>
                     <Pressable
-                      disabled={pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0}
+                      disabled={
+                        activePod.role === 'viewer' ||
+                        (pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0)
+                      }
                       onPress={() => {
-                        approveCommand(pendingAction.id);
-                        setScanStatus('Aksi disetujui & dikirim ke relay ESP32.');
+                        const res = approveCommand(pendingAction.id);
+                        setScanStatus(res.message);
                       }}
                       style={({ pressed }) => [
                         styles.rescanWrap,
                         FarmShadow,
-                        pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0 && { opacity: 0.5 },
+                        (activePod.role === 'viewer' ||
+                          (pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0)) && {
+                          opacity: 0.5,
+                        },
                         pressed && { opacity: 0.9 },
                       ]}>
                       <LinearGradient
@@ -545,9 +556,11 @@ export default function MonitoringScreen() {
                         end={{ x: 1, y: 1 }}
                         style={styles.rescanBtn}>
                         <Text style={styles.rescanText}>
-                          {pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0
-                            ? `Tunggu ${cooldownRemaining}d`
-                            : `Setujui (${pendingAction.durationSec} dtk)`}
+                          {activePod.role === 'viewer'
+                            ? 'Khusus Operator'
+                            : pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0
+                              ? `Tunggu ${cooldownRemaining}d`
+                              : `Setujui (${pendingAction.durationSec} dtk)`}
                         </Text>
                       </LinearGradient>
                     </Pressable>

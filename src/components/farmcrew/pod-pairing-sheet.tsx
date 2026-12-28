@@ -166,15 +166,21 @@ export function PodPairingSheet() {
               <Text style={styles.sectionLabel}>+ Hubungkan Alat (Kode Klaim Box X6)</Text>
               <View style={styles.inlineRow}>
                 <TextInput
+                  editable={activePod.role !== 'viewer'}
                   value={claimInput}
                   onChangeText={setClaimInput}
                   placeholder="FC-8492"
                   placeholderTextColor={FarmColors.inkMuted}
                   autoCapitalize="characters"
-                  style={[styles.input, { flex: 1, minWidth: 0 }]}
+                  style={[styles.input, { flex: 1, minWidth: 0 }, activePod.role === 'viewer' && { opacity: 0.55 }]}
                 />
-                <Pressable disabled={busy} onPress={() => void handleClaim()} style={styles.actionBtn}>
-                  <Text style={styles.actionBtnText}>Klaim Alat</Text>
+                <Pressable
+                  disabled={busy || activePod.role === 'viewer'}
+                  onPress={() => void handleClaim()}
+                  style={[styles.actionBtn, (busy || activePod.role === 'viewer') && { opacity: 0.5 }]}>
+                  <Text style={styles.actionBtnText}>
+                    {activePod.role === 'viewer' ? 'Read-Only' : 'Klaim Alat'}
+                  </Text>
                 </Pressable>
               </View>
 

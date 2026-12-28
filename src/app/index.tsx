@@ -228,7 +228,13 @@ export default function StatusScreen() {
                   2× dosing gagal menaikkan +15 ppm. Cek botol stok AB Mix.
                 </Text>
               </View>
-              <Pressable onPress={resetDryRunLock} style={styles.bannerActionChip}>
+              <Pressable
+                disabled={activePod.role === 'viewer' || emergencyLocked}
+                onPress={resetDryRunLock}
+                style={[
+                  styles.bannerActionChip,
+                  (activePod.role === 'viewer' || emergencyLocked) && { opacity: 0.5 },
+                ]}>
                 <Text style={styles.bannerActionText}>Buka Kunci</Text>
               </Pressable>
             </View>
@@ -247,7 +253,13 @@ export default function StatusScreen() {
                   PPM naik tanpa dosing. Tambahkan air tawar manual ke bak 6,5L.
                 </Text>
               </View>
-              <Pressable onPress={acknowledgeEvaporationTopUp} style={styles.bannerActionChip}>
+              <Pressable
+                disabled={activePod.role === 'viewer' || emergencyLocked}
+                onPress={acknowledgeEvaporationTopUp}
+                style={[
+                  styles.bannerActionChip,
+                  (activePod.role === 'viewer' || emergencyLocked) && { opacity: 0.5 },
+                ]}>
                 <Text style={styles.bannerActionText}>Sudah Top-Up</Text>
               </Pressable>
             </View>

@@ -49,6 +49,8 @@ export interface FarmPod {
   claimCode: string | null;
   paired: boolean;
   role: PodRole;
+  autonomyMode: AutonomyMode;
+  emergencyLocked: boolean;
   ppmMin: number;
   ppmMax: number;
   tempMax: number;
@@ -175,8 +177,8 @@ interface FarmCrewContextValue {
   signOut: () => Promise<void>;
   refreshCloudData: () => Promise<void>;
   runAgentTick: () => void;
-  approveCommand: (id: string) => void;
-  rejectCommand: (id: string) => void;
+  approveCommand: (id: string) => { ok: boolean; message: string };
+  rejectCommand: (id: string) => { ok: boolean; message: string };
   triggerManualActuator: (
     target: 'pump_circ' | 'pump_dose' | 'fan' | 'light',
     durationSec?: number,
@@ -255,6 +257,8 @@ const INITIAL_PODS: FarmPod[] = [
     claimCode: 'FC-8492',
     paired: true,
     role: 'owner',
+    autonomyMode: 'strict',
+    emergencyLocked: false,
     ppmMin: PRD_LIMITS.targetPpmMin,
     ppmMax: PRD_LIMITS.targetPpmMax,
     tempMax: PRD_LIMITS.targetTempMax,
@@ -272,6 +276,8 @@ const INITIAL_PODS: FarmPod[] = [
     claimCode: null,
     paired: false,
     role: 'operator',
+    autonomyMode: 'strict',
+    emergencyLocked: false,
     ppmMin: 750,
     ppmMax: 1000,
     tempMax: 27,
@@ -499,9 +505,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     updatedAt: '13:35:00',
   });
 
-  const [autonomyMode, setAutonomyModeState] = useState<AutonomyMode>('strict');
-  const [emergencyLocked, setEmergencyLocked] = useState(false);
-  const [evaporationAlert, setEvaporationAlert] = useState(false);
   const [sensorAnomaly, setSensorAnomaly] = useState(false);
   const [doseDryRunLocked, setDoseDryRunLocked] = useState(false);
   const [dryRunFailures, setDryRunFailures] = useState(0);
@@ -518,10 +521,18 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   const [podSheetOpen, setPodSheetOpen] = useState(false);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const circTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const doseActiveRef = useRef(false);
 
   const activePod = useMemo(
     () => pods.find((p) => p.id === activePodId) ?? pods[0],
     [activePodId, pods],
+  );
+  const autonomyMode = activePod.autonomyMode;
+  const emergencyLocked = activePod.emergencyLocked;
+  const evaporationAlert = useMemo(
+    () => !sensorAnomaly && telemetry.tdsPpm > activePod.ppmMax,
+    [activePod.ppmMax, sensorAnomaly, telemetry.tdsPpm],
   );
 
   const cloudWritable = Boolean(
@@ -753,6 +764,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
             claimCode: linkedDevice?.claim_code ? String(linkedDevice.claim_code) : null,
             paired: Boolean(linkedDevice?.claim_code),
             role: myRole,
+            autonomyMode: (row.autonomy_mode as AutonomyMode) ?? 'strict',
+            emergencyLocked: false,
             ppmMin: Number(row.ppm_min ?? PRD_LIMITS.targetPpmMin),
             ppmMax: Number(row.ppm_max ?? PRD_LIMITS.targetPpmMax),
             tempMax: Number(row.temp_max ?? PRD_LIMITS.targetTempMax),
@@ -764,10 +777,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         setPods(mappedPods);
         const chosen = mappedPods.find((p) => p.id === activePodId) ?? mappedPods[0];
         setActivePodId(chosen.id);
-        const chosenRaw = finalRows.find((r) => String(r.id) === chosen.id);
-        if (chosenRaw?.autonomy_mode) {
-          setAutonomyModeState(chosenRaw.autonomy_mode as AutonomyMode);
-        }
         setCloudSyncState('synced');
         setCloudSyncNote(`Tersinkron ke Supabase (${mappedPods.length} pod).`);
         await loadPodRecords(chosen.id);
@@ -888,6 +897,12 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       status: CommandStatus,
       note: string,
     ) => {
+      if (doseActiveRef.current) return;
+      doseActiveRef.current = true;
+      if (circTimerRef.current) {
+        clearTimeout(circTimerRef.current);
+        circTimerRef.current = null;
+      }
       const clampedDuration = clamp(durationSec, 1, PRD_LIMITS.maxDoseSec);
       // PRD v2.0 Sec 7: Pompa 1 & Pompa 2 dilarang menyala bersamaan
       setTelemetry((prev) => ({
@@ -909,6 +924,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       });
 
       const doseTimer = setTimeout(() => {
+        doseActiveRef.current = false;
         const ppmGain = Math.round(clampedDuration * 55 * activePod.tdsCalFactor);
         setTelemetry((prev) => ({
           ...prev,
@@ -950,13 +966,25 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         const circTimer = setTimeout(() => {
           setTelemetry((prev) => ({ ...prev, pumpCircOn: false, updatedAt: formatTime() }));
           setInterlockRemaining(0);
+          circTimerRef.current = null;
         }, PRD_LIMITS.interlockCircSec * 1000);
+        circTimerRef.current = circTimer;
         timersRef.current.push(circTimer);
       }, clampedDuration * 1000);
       timersRef.current.push(doseTimer);
     },
     [activePod.tdsCalFactor, pushLog],
   );
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach(clearTimeout);
+      if (circTimerRef.current) {
+        clearTimeout(circTimerRef.current);
+      }
+    };
+  }, []);
 
   // Cooldown & interlock countdown + organic sensor drift every 1s / 4.5s
   useEffect(() => {
@@ -981,8 +1009,6 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         const nextHum = clamp(driftHum, 35, 92);
         const nextTds = clamp(prev.tdsPpm + driftPpm, 0, 1400);
         const nextVpd = computeVpdKpa(nextTemp, nextHum);
-        const nextEvap = nextTds > activePod.ppmMax;
-        setEvaporationAlert(nextEvap);
 
         const nextState: TelemetryState = {
           ...prev,
@@ -1030,17 +1056,15 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     return () => {
       clearInterval(secInterval);
       clearInterval(telemetryInterval);
-      timersRef.current.forEach(clearTimeout);
     };
   }, [activePod.paired, activePod.ppmMax, activePod.ppmMin, activePod.tempMax, emergencyLocked, sensorAnomaly]);
 
   const setAutonomyMode = useCallback(
     (mode: AutonomyMode) => {
-      if (activePod.role === 'viewer') return;
-      if (emergencyLocked && mode !== 'manual') {
-        setEmergencyLocked(false);
-      }
-      setAutonomyModeState(mode);
+      if (activePod.role === 'viewer' || emergencyLocked) return;
+      setPods((prev) =>
+        prev.map((pod) => (pod.id === activePodId ? { ...pod, autonomyMode: mode } : pod)),
+      );
       if (cloudWritable && supabase) {
         void supabase
           .from('farm_pods')
@@ -1122,10 +1146,12 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         });
         return;
       }
+      if (sensorAnomaly) {
+        setSensorAnomaly(false);
+      }
 
       // 2. Evaporation Detection (PRD v2.0 Sec 6.2.2)
       if (snapshot.tdsPpm > podLimits.ppmMax) {
-        setEvaporationAlert(true);
         const fanNeeded = snapshot.temperature > podLimits.tempMax;
         recordAgentRun({
           id: `run-${Date.now()}`,
@@ -1284,7 +1310,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         mandorVerdict: 'noop',
       });
     },
-    [activePod.ppmMax, activePod.ppmMin, activePod.tempMax, executeDoseWithInterlock, pushLog, recordAgentRun],
+    [activePod.ppmMax, activePod.ppmMin, activePod.tempMax, executeDoseWithInterlock, pushLog, recordAgentRun, sensorAnomaly],
   );
 
   const runAgentTick = useCallback(() => {
@@ -1315,13 +1341,28 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const approveCommand = useCallback(
-    (id: string) => {
-      if (activePod.role === 'viewer') return;
+    (id: string): { ok: boolean; message: string } => {
+      if (activePod.role === 'viewer') {
+        return { ok: false, message: 'Peran Viewer hanya read-only.' };
+      }
+      if (emergencyLocked) {
+        return { ok: false, message: 'Sistem terkunci EMERGENCY STOP.' };
+      }
       const targetItem = pendingApprovals.find((item) => item.id === id);
-      if (!targetItem || emergencyLocked) return;
+      if (!targetItem) {
+        return { ok: false, message: 'Persetujuan tidak ditemukan.' };
+      }
 
       if (targetItem.tool === 'dose_nutrient') {
-        if (cooldownRemaining > 0 || doseDryRunLocked) return;
+        if (doseDryRunLocked) {
+          return { ok: false, message: 'Pompa 2 terkunci Anti Dry-Run.' };
+        }
+        if (cooldownRemaining > 0) {
+          return { ok: false, message: `Cooldown dosing masih ${cooldownRemaining} detik.` };
+        }
+        if (doseActiveRef.current || telemetry.pumpDoseOn) {
+          return { ok: false, message: 'Pompa dosing sedang berjalan.' };
+        }
         executeDoseWithInterlock(
           targetItem.durationSec,
           'user',
@@ -1350,15 +1391,29 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         });
       }
       setPendingApprovals((prev) => prev.filter((item) => item.id !== id));
+      return { ok: true, message: 'Aksi disetujui & dikirim ke relay ESP32.' };
     },
-    [activePod.role, cooldownRemaining, doseDryRunLocked, emergencyLocked, executeDoseWithInterlock, pendingApprovals, pushLog],
+    [
+      activePod.role,
+      cooldownRemaining,
+      doseDryRunLocked,
+      emergencyLocked,
+      executeDoseWithInterlock,
+      pendingApprovals,
+      pushLog,
+      telemetry.pumpDoseOn,
+    ],
   );
 
   const rejectCommand = useCallback(
-    (id: string) => {
-      if (activePod.role === 'viewer') return;
+    (id: string): { ok: boolean; message: string } => {
+      if (activePod.role === 'viewer') {
+        return { ok: false, message: 'Peran Viewer hanya read-only.' };
+      }
       const targetItem = pendingApprovals.find((item) => item.id === id);
-      if (!targetItem) return;
+      if (!targetItem) {
+        return { ok: false, message: 'Persetujuan tidak ditemukan.' };
+      }
       pushLog({
         target:
           targetItem.tool === 'dose_nutrient'
@@ -1378,6 +1433,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         note: 'Rekomendasi agen ditolak oleh pengguna',
       });
       setPendingApprovals((prev) => prev.filter((item) => item.id !== id));
+      return { ok: true, message: 'Rekomendasi ditolak oleh pengguna.' };
     },
     [activePod.role, pendingApprovals, pushLog],
   );
@@ -1417,6 +1473,9 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         if (cooldownRemaining > 0) {
           return { ok: false, message: `Risk Gate Mandor: Cooldown dosing masih ${cooldownRemaining} detik.` };
         }
+        if (doseActiveRef.current || telemetry.pumpDoseOn) {
+          return { ok: false, message: 'Pompa dosing sedang aktif. Tunggu hingga siklus selesai.' };
+        }
         const safeSec = clamp(durationSec, 1, PRD_LIMITS.maxDoseSec);
         executeDoseWithInterlock(safeSec, 'user', 'executed', `Kontrol manual (Dosing ${safeSec} dtk)`);
         return {
@@ -1425,8 +1484,11 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         };
       }
       if (target === 'pump_circ') {
-        if (telemetry.pumpDoseOn) {
+        if (telemetry.pumpDoseOn || doseActiveRef.current) {
           return { ok: false, message: 'Pompa 1 & Pompa 2 dilarang menyala bersamaan (tunggu dosing selesai).' };
+        }
+        if (circTimerRef.current) {
+          clearTimeout(circTimerRef.current);
         }
         setTelemetry((prev) => ({ ...prev, pumpCircOn: true, updatedAt: formatTime() }));
         setInterlockRemaining(PRD_LIMITS.interlockCircSec);
@@ -1441,7 +1503,9 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         const t = setTimeout(() => {
           setTelemetry((prev) => ({ ...prev, pumpCircOn: false, updatedAt: formatTime() }));
           setInterlockRemaining(0);
+          circTimerRef.current = null;
         }, 15000);
+        circTimerRef.current = t;
         timersRef.current.push(t);
         return { ok: true, message: 'Pompa sirkulasi aktif selama 15 detik.' };
       }
@@ -1487,8 +1551,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   );
 
   const acknowledgeEvaporationTopUp = useCallback(() => {
+    if (activePod.role === 'viewer' || emergencyLocked) return;
     const midPpm = Math.round((activePod.ppmMin + activePod.ppmMax) / 2);
-    setEvaporationAlert(false);
     setTelemetry((prev) => ({
       ...prev,
       tdsPpm: midPpm,
@@ -1505,9 +1569,10 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       status: 'executed',
       note: 'Pengguna mengonfirmasi penambahan air tawar manual pasca penguapan',
     });
-  }, [activePod.ppmMax, activePod.ppmMin, pushLog]);
+  }, [activePod.ppmMax, activePod.ppmMin, activePod.role, emergencyLocked, pushLog]);
 
   const resetDryRunLock = useCallback(() => {
+    if (activePod.role === 'viewer' || emergencyLocked) return;
     setDoseDryRunLocked(false);
     setDryRunFailures(0);
     pushLog({
@@ -1518,14 +1583,21 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       status: 'executed',
       note: 'Kunci Anti Dry-Run dibuka setelah pengecekan botol stok AB Mix',
     });
-  }, [pushLog]);
+  }, [activePod.role, emergencyLocked, pushLog]);
 
   const triggerEmergencyStop = useCallback(() => {
     if (activePod.role === 'viewer') return;
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
-    setEmergencyLocked(true);
-    setAutonomyModeState('manual');
+    circTimerRef.current = null;
+    doseActiveRef.current = false;
+    setPods((prev) =>
+      prev.map((pod) =>
+        pod.id === activePodId
+          ? { ...pod, emergencyLocked: true, autonomyMode: 'manual' }
+          : pod,
+      ),
+    );
     setInterlockRemaining(0);
     setPendingApprovals([]);
     setTelemetry((prev) => ({
@@ -1544,11 +1616,15 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       status: 'executed',
       note: 'Seluruh 4 relai diputus paksa & sistem dikunci ke mode MANUAL',
     });
-  }, [activePod.role, pushLog]);
+  }, [activePod.role, activePodId, pushLog]);
 
   const clearEmergencyLock = useCallback(() => {
     if (activePod.role === 'viewer') return;
-    setEmergencyLocked(false);
+    setPods((prev) =>
+      prev.map((pod) =>
+        pod.id === activePodId ? { ...pod, emergencyLocked: false } : pod,
+      ),
+    );
     pushLog({
       target: 'all',
       label: 'Pemulihan Sistem',
@@ -1557,10 +1633,20 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       status: 'executed',
       note: 'Kunci Emergency Stop dibuka (tetap di mode Manual)',
     });
-  }, [activePod.role, pushLog]);
+  }, [activePod.role, activePodId, pushLog]);
 
   const switchPod = useCallback(
     (podId: string) => {
+      timersRef.current.forEach(clearTimeout);
+      timersRef.current = [];
+      circTimerRef.current = null;
+      doseActiveRef.current = false;
+      setInterlockRemaining(0);
+      setCooldownRemaining(0);
+      setPendingApprovals([]);
+      setSensorAnomaly(false);
+      setDoseDryRunLocked(false);
+      setDryRunFailures(0);
       setActivePodId(podId);
       setPodSheetOpen(false);
       if (cloudSyncState === 'synced' && isUuid(podId)) {
@@ -1615,6 +1701,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         claimCode: null,
         paired: false,
         role: 'owner',
+        autonomyMode: 'strict',
+        emergencyLocked: false,
         ppmMin: PRD_LIMITS.targetPpmMin,
         ppmMax: PRD_LIMITS.targetPpmMax,
         tempMax: PRD_LIMITS.targetTempMax,
@@ -1686,6 +1774,9 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
 
   const claimDevice = useCallback(
     async (claimCode: string): Promise<{ ok: boolean; message: string }> => {
+      if (activePod.role === 'viewer') {
+        return { ok: false, message: 'Peran Viewer tidak dapat menautkan perangkat ESP32.' };
+      }
       const normalized = claimCode.trim().toUpperCase();
       if (!/^FC-[A-Z0-9]{4}$/.test(normalized)) {
         return { ok: false, message: 'Format kode klaim harus FC-XXXX (contoh: FC-8492).' };
@@ -1735,11 +1826,14 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true, message: `Alat ${normalized} tertaut ke ${activePod.name}.` };
     },
-    [activePod.name, activePodId, cloudWritable, pushLog],
+    [activePod.name, activePod.role, activePodId, cloudWritable, pushLog],
   );
 
   const inviteMember = useCallback(
     async (email: string, role: PodRole): Promise<{ ok: boolean; message: string }> => {
+      if (activePod.role !== 'owner') {
+        return { ok: false, message: 'Hanya Owner pod yang dapat mengundang anggota.' };
+      }
       const cleanEmail = email.trim().toLowerCase();
       if (!cleanEmail.includes('@')) {
         return { ok: false, message: 'Masukkan alamat email yang valid.' };
@@ -1772,7 +1866,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       );
       return { ok: true, message: `${cleanEmail} diundang sebagai ${role.toUpperCase()}.` };
     },
-    [activePodId, cloudWritable],
+    [activePod.role, activePodId, cloudWritable],
   );
 
   const signInWithSupabase = useCallback(
@@ -1820,8 +1914,11 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       if (!cleanEmail.includes('@')) {
         return { ok: false, message: 'Masukkan alamat email yang valid.' };
       }
-      if (password.length < 8) {
-        return { ok: false, message: 'Password minimal 8 karakter.' };
+      if (password.length < 8 || !/[A-Z]/.test(password) || !/[0-9!@#$%^&*(),.?":{}|<>_\-+=]/.test(password)) {
+        return {
+          ok: false,
+          message: 'Password minimal 8 karakter, harus memiliki huruf kapital serta angka/simbol.',
+        };
       }
       if (!supabase) {
         setUser({
