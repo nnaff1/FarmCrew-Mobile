@@ -1,19 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useState } from 'react';
+import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
 import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
-import { useFarmCrew } from '@/store/farmcrew-store';
+import { AgentRunRecord, useFarmCrew } from '@/store/farmcrew-store';
 
 export default function AgentsScreen() {
   const insets = useSafeAreaInsets();
   const {
     autonomyMode,
     latestAgentRun,
+    agentHistory,
     pendingApprovals,
     cooldownRemaining,
     interlockRemaining,
@@ -22,15 +23,8 @@ export default function AgentsScreen() {
     runAgentTick,
     approveCommand,
     rejectCommand,
-    triggerManualActuator,
+    setQuickSheetOpen,
   } = useFarmCrew();
-
-  const [manualFeedback, setManualFeedback] = useState<string | null>(null);
-
-  const handleManual = (target: 'pump_circ' | 'pump_dose' | 'fan') => {
-    const res = triggerManualActuator(target);
-    setManualFeedback(res.message);
-  };
 
   const verdictLabel =
     latestAgentRun.mandorVerdict === 'approved'
@@ -47,6 +41,8 @@ export default function AgentsScreen() {
       : latestAgentRun.mandorVerdict === 'pending_approval'
         ? FarmColors.dotWarning
         : FarmColors.dotDanger;
+
+  const recentRuns = agentHistory.slice(0, 4);
 
   return (
     <View style={styles.root}>
@@ -65,7 +61,7 @@ export default function AgentsScreen() {
         {/* Header */}
         <View style={styles.header}>
           <View>
-            <Text style={styles.screenTitle}>Agen AI & Kontrol</Text>
+            <Text style={styles.screenTitle}>Agen AI & Mandor</Text>
             <Text style={styles.screenSub}>
               Pipeline 4 Agen • Mode {autonomyMode.toUpperCase()}
             </Text>
@@ -191,62 +187,81 @@ export default function AgentsScreen() {
           </View>
         </GlassCard>
 
-        {/* Manual Controls & Guardrail Status */}
+        {/* Mandor Risk Gate Live Panel + Quick Manual Shortcut */}
         <GlassCard>
           <View style={styles.traceHeader}>
             <View style={styles.cardHeaderRow}>
-              <View style={[styles.dot, { backgroundColor: FarmColors.ink }]} />
-              <Text style={styles.cardLabel}>Kontrol Manual Cepat</Text>
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor: emergencyLocked
+                      ? FarmColors.dotDanger
+                      : cooldownRemaining > 0
+                        ? FarmColors.dotWarning
+                        : FarmColors.dotOptimal,
+                  },
+                ]}
+              />
+              <Text style={styles.cardLabel}>Gerbang Keamanan Mandor</Text>
             </View>
-            {cooldownRemaining > 0 ? (
-              <Text style={styles.cooldownBadge}>Cooldown {cooldownRemaining}d</Text>
-            ) : interlockRemaining > 0 ? (
-              <Text style={styles.interlockBadge}>Interlock {interlockRemaining}d</Text>
-            ) : null}
+
+            <Pressable
+              onPress={() => setQuickSheetOpen(true)}
+              style={({ pressed }) => [styles.manualShortcutPill, pressed && { opacity: 0.78 }]}>
+              <Ionicons name="flash-outline" size={13} color={FarmColors.emeraldDark} />
+              <Text style={styles.manualShortcutText}>Kontrol Manual</Text>
+            </Pressable>
           </View>
 
-          {manualFeedback ? (
-            <Text style={styles.manualFeedback}>{manualFeedback}</Text>
-          ) : null}
+          <View style={styles.guardGrid}>
+            <GuardTile
+              label="Max Dosing"
+              limit={`≤ ${PRD_LIMITS.maxDoseSec} dtk`}
+              status={telemetry.pumpDoseOn ? 'Dosing ON' : 'Aman'}
+              active={telemetry.pumpDoseOn}
+            />
+            <GuardTile
+              label="Cooldown"
+              limit={`${PRD_LIMITS.cooldownSec} dtk`}
+              status={cooldownRemaining > 0 ? `${cooldownRemaining}d tersisa` : 'Siap'}
+              warn={cooldownRemaining > 0}
+            />
+            <GuardTile
+              label="Interlock"
+              limit={`${PRD_LIMITS.interlockCircSec} dtk`}
+              status={interlockRemaining > 0 ? `Aktif ${interlockRemaining}d` : 'Siap'}
+              active={interlockRemaining > 0}
+            />
+            <GuardTile
+              label="Watchdog"
+              limit={`${PRD_LIMITS.watchdogSec} dtk`}
+              status={
+                emergencyLocked
+                  ? 'E-STOP'
+                  : telemetry.esp32Status === 'online'
+                    ? 'Online'
+                    : 'Simulasi'
+              }
+              danger={emergencyLocked}
+            />
+          </View>
+        </GlassCard>
 
-          <View style={styles.manualGrid}>
-            <Pressable
-              disabled={emergencyLocked || cooldownRemaining > 0}
-              onPress={() => handleManual('pump_dose')}
-              style={[
-                styles.manualTile,
-                (emergencyLocked || cooldownRemaining > 0) && styles.manualDisabled,
-              ]}>
-              <Ionicons name="water" size={20} color={FarmColors.dotWarning} />
-              <Text style={styles.manualTitle}>Dosing 2 dtk</Text>
-              <Text style={styles.manualMeta}>
-                {telemetry.pumpDoseOn ? 'ON' : 'GPIO 27'}
-              </Text>
-            </Pressable>
+        {/* Recent 4-Agent Decisions Audit */}
+        <GlassCard>
+          <View style={styles.traceHeader}>
+            <View style={styles.cardHeaderRow}>
+              <View style={[styles.dot, { backgroundColor: FarmColors.dotInfo }]} />
+              <Text style={styles.cardLabel}>Keputusan Agen Terbaru</Text>
+            </View>
+            <Text style={styles.timestamp}>{recentRuns.length} siklus</Text>
+          </View>
 
-            <Pressable
-              disabled={emergencyLocked}
-              onPress={() => handleManual('pump_circ')}
-              style={[styles.manualTile, emergencyLocked && styles.manualDisabled]}>
-              <Ionicons name="sync" size={20} color={FarmColors.dotInfo} />
-              <Text style={styles.manualTitle}>Sirkulasi 15 dtk</Text>
-              <Text style={styles.manualMeta}>
-                {telemetry.pumpCircOn ? 'ON' : 'GPIO 26'}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              disabled={emergencyLocked}
-              onPress={() => handleManual('fan')}
-              style={[styles.manualTile, emergencyLocked && styles.manualDisabled]}>
-              <Ionicons name="snow" size={20} color={FarmColors.emeraldDeep} />
-              <Text style={styles.manualTitle}>
-                {telemetry.fanOn ? 'Matikan Fan' : 'Nyalakan Fan'}
-              </Text>
-              <Text style={styles.manualMeta}>
-                {telemetry.fanOn ? 'ON' : 'GPIO 14'}
-              </Text>
-            </Pressable>
+          <View style={styles.auditList}>
+            {recentRuns.map((run) => (
+              <AgentAuditRow key={run.id} run={run} />
+            ))}
           </View>
         </GlassCard>
       </ScrollView>
@@ -279,6 +294,83 @@ function AgentStep({
         <Text style={styles.stepRole}>{role}</Text>
         <Text style={styles.stepDetail}>{detail}</Text>
       </View>
+    </View>
+  );
+}
+
+function GuardTile({
+  label,
+  limit,
+  status,
+  active = false,
+  warn = false,
+  danger = false,
+}: {
+  label: string;
+  limit: string;
+  status: string;
+  active?: boolean;
+  warn?: boolean;
+  danger?: boolean;
+}) {
+  const statusColor = danger
+    ? FarmColors.dotDanger
+    : warn
+      ? FarmColors.dotWarning
+      : active
+        ? FarmColors.dotInfo
+        : FarmColors.emeraldDark;
+
+  return (
+    <View style={styles.guardCell}>
+      <View style={styles.guardTile}>
+        <View style={styles.guardTopRow}>
+          <Text style={styles.guardLabel}>{label}</Text>
+          <Text style={styles.guardLimit}>{limit}</Text>
+        </View>
+        <Text style={[styles.guardStatus, { color: statusColor }]}>{status}</Text>
+      </View>
+    </View>
+  );
+}
+
+function AgentAuditRow({ run }: { run: AgentRunRecord }) {
+  const badgeColor =
+    run.mandorVerdict === 'approved'
+      ? FarmColors.dotOptimal
+      : run.mandorVerdict === 'pending_approval'
+        ? FarmColors.dotWarning
+        : run.mandorVerdict === 'blocked'
+          ? FarmColors.dotDanger
+          : FarmColors.inkSecondary;
+
+  const badgeText =
+    run.mandorVerdict === 'approved'
+      ? 'APPROVED'
+      : run.mandorVerdict === 'pending_approval'
+        ? 'PENDING'
+        : run.mandorVerdict === 'blocked'
+          ? 'BLOCKED'
+          : 'NO-OP';
+
+  return (
+    <View style={styles.auditRow}>
+      <View style={styles.auditHeader}>
+        <Text style={styles.auditTool}>
+          {run.proposedTool === 'none'
+            ? 'Pemantauan Stabil'
+            : `${run.proposedTool} (${run.proposedDurationSec}d)`}
+        </Text>
+        <View style={styles.auditRight}>
+          <View style={[styles.auditBadge, { backgroundColor: `${badgeColor}1D` }]}>
+            <Text style={[styles.auditBadgeText, { color: badgeColor }]}>{badgeText}</Text>
+          </View>
+          <Text style={styles.auditTime}>{run.timestamp}</Text>
+        </View>
+      </View>
+      <Text numberOfLines={2} style={styles.auditSummary}>
+        {run.blockReason ?? run.agronomistPlan}
+      </Text>
     </View>
   );
 }
@@ -429,6 +521,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 12,
+    gap: 8,
   },
   timestamp: {
     fontFamily: FarmFonts.mono,
@@ -485,64 +578,112 @@ const styles = StyleSheet.create({
     marginTop: 2,
     lineHeight: 17,
   },
-  cooldownBadge: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: FarmColors.dotWarning,
-    backgroundColor: FarmColors.warningSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+  manualShortcutPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(206, 246, 166, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.90)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: FarmRadius.pill,
   },
-  interlockBadge: {
-    fontFamily: FarmFonts.mono,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: FarmColors.dotInfo,
-    backgroundColor: FarmColors.infoSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: FarmRadius.pill,
-  },
-  manualFeedback: {
+  manualShortcutText: {
     fontFamily: FarmFonts.sans,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
     color: FarmColors.emeraldDark,
-    backgroundColor: FarmColors.optimalSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: FarmRadius.sm,
-    marginBottom: 10,
   },
-  manualGrid: {
+  guardGrid: {
     flexDirection: 'row',
-    gap: 8,
+    flexWrap: 'wrap',
+    marginHorizontal: -4,
   },
-  manualTile: {
-    flex: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.54)',
+  guardCell: {
+    width: '50%',
+    padding: 4,
+  },
+  guardTile: {
+    backgroundColor: 'rgba(255, 255, 255, 0.50)',
     borderRadius: FarmRadius.md,
-    padding: 12,
+    padding: 11,
     borderWidth: 1.2,
-    borderColor: 'rgba(255, 255, 255, 0.90)',
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    gap: 6,
+  },
+  guardTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     gap: 4,
   },
-  manualDisabled: {
-    opacity: 0.45,
-  },
-  manualTitle: {
+  guardLabel: {
     fontFamily: FarmFonts.sans,
     fontSize: 12,
     fontWeight: '600',
     color: FarmColors.ink,
-    marginTop: 4,
   },
-  manualMeta: {
+  guardLimit: {
     fontFamily: FarmFonts.mono,
     fontSize: 10,
+    fontWeight: '500',
+    color: FarmColors.inkMuted,
+  },
+  guardStatus: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 12,
     fontWeight: '600',
+  },
+  auditList: {
+    gap: 8,
+  },
+  auditRow: {
+    backgroundColor: 'rgba(255, 255, 255, 0.46)',
+    borderRadius: FarmRadius.sm,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.86)',
+    gap: 4,
+  },
+  auditHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 6,
+  },
+  auditTool: {
+    flex: 1,
+    fontFamily: FarmFonts.mono,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: FarmColors.ink,
+  },
+  auditRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  auditBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  auditBadgeText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 9.5,
+    fontWeight: '600',
+  },
+  auditTime: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10,
+    fontWeight: '500',
+    color: FarmColors.inkMuted,
+  },
+  auditSummary: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 11.5,
     color: FarmColors.inkSecondary,
+    lineHeight: 16,
   },
 });

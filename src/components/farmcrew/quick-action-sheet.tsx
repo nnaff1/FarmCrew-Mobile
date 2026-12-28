@@ -5,8 +5,10 @@ import React, { useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
-import { FarmColors, FarmFonts, FarmRadius, FarmShadow } from '@/constants/farmcrew-theme';
+import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
 import { SimScenario, useFarmCrew } from '@/store/farmcrew-store';
+
+const DOSE_OPTIONS = [1, 2, 3, 5, 6] as const;
 
 export function QuickActionSheet() {
   const {
@@ -17,29 +19,49 @@ export function QuickActionSheet() {
     triggerScenario,
     scenario,
     cooldownRemaining,
+    interlockRemaining,
     telemetry,
     emergencyLocked,
     triggerEmergencyStop,
     clearEmergencyLock,
   } = useFarmCrew();
 
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [doseDuration, setDoseDuration] = useState<number>(2);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const handleManual = (target: 'pump_circ' | 'pump_dose' | 'fan') => {
-    const res = triggerManualActuator(target);
-    setFeedback(res.message);
+    const res =
+      target === 'pump_dose'
+        ? triggerManualActuator(target, doseDuration)
+        : triggerManualActuator(target);
+    setFeedback({ ok: res.ok, text: res.message });
   };
 
   const handleScenario = (next: SimScenario) => {
     triggerScenario(next);
-    setFeedback(
-      next === 'normal'
-        ? 'Simulasi: Profil Normal (920 ppm, 26.2°C).'
-        : next === 'nutrient_low'
-          ? 'Simulasi: Nutrient Low (450 ppm) — 4 Agen AI mengevaluasi.'
-          : 'Simulasi: Heatwave (33°C) — 4 Agen AI mengevaluasi.',
-    );
+    setFeedback({
+      ok: true,
+      text:
+        next === 'normal'
+          ? 'Simulasi: Profil Normal (920 ppm, 26.2°C).'
+          : next === 'nutrient_low'
+            ? 'Simulasi: Nutrient Low (450 ppm) — 4 Agen AI mengevaluasi.'
+            : 'Simulasi: Heatwave (33°C) — 4 Agen AI mengevaluasi.',
+    });
   };
+
+  const isMandorTest = doseDuration > PRD_LIMITS.maxDoseSec;
+  const estGainPpm = doseDuration * 55;
+  const projectedPpm = Math.min(1300, telemetry.tdsPpm + estGainPpm);
+  const projectedOverdose = !isMandorTest && projectedPpm > PRD_LIMITS.targetPpmMax;
+  const projectedSafe =
+    !isMandorTest &&
+    projectedPpm >= PRD_LIMITS.targetPpmMin &&
+    projectedPpm <= PRD_LIMITS.targetPpmMax;
+
+  const cooldownPct = Math.round((cooldownRemaining / PRD_LIMITS.cooldownSec) * 100);
+  const interlockPct = Math.round((interlockRemaining / PRD_LIMITS.interlockCircSec) * 100);
+  const doseDisabled = emergencyLocked || (cooldownRemaining > 0 && !isMandorTest);
 
   return (
     <Modal
@@ -81,9 +103,15 @@ export function QuickActionSheet() {
               </View>
 
               {feedback ? (
-                <View style={styles.feedbackPill}>
-                  <Ionicons name="information-circle" size={16} color={FarmColors.emeraldDark} />
-                  <Text style={styles.feedbackText}>{feedback}</Text>
+                <View style={[styles.feedbackPill, !feedback.ok && styles.feedbackPillWarn]}>
+                  <Ionicons
+                    name={feedback.ok ? 'information-circle' : 'shield-outline'}
+                    size={16}
+                    color={feedback.ok ? FarmColors.emeraldDark : FarmColors.dotWarning}
+                  />
+                  <Text style={[styles.feedbackText, !feedback.ok && styles.feedbackTextWarn]}>
+                    {feedback.text}
+                  </Text>
                 </View>
               ) : null}
 
@@ -91,7 +119,10 @@ export function QuickActionSheet() {
               <Pressable
                 onPress={() => {
                   runAgentTick();
-                  setFeedback('Siklus evaluasi 4 Agen (Pengamat → Mandor) selesai dijalankan.');
+                  setFeedback({
+                    ok: true,
+                    text: 'Siklus evaluasi 4 Agen (Pengamat → Mandor) selesai dijalankan.',
+                  });
                 }}
                 style={({ pressed }) => [styles.primaryBtnWrap, FarmShadow, pressed && { opacity: 0.9 }]}>
                 <LinearGradient
@@ -115,23 +146,97 @@ export function QuickActionSheet() {
                 <Ionicons name="chevron-forward" size={16} color={FarmColors.emeraldDark} />
               </Pressable>
 
-              {/* Manual Timer Controls */}
+              {/* #3: Dosing Duration Selector (1d-5d + 6d Mandor Test) & #6: Pre-Action Impact Preview */}
+              <Text style={styles.sectionLabel}>Durasi Dosing & Estimasi Bak 6,5L</Text>
+              <View style={styles.durationRow}>
+                {DOSE_OPTIONS.map((sec) => {
+                  const active = doseDuration === sec;
+                  const isOverLimit = sec > PRD_LIMITS.maxDoseSec;
+                  return (
+                    <Pressable
+                      key={sec}
+                      onPress={() => setDoseDuration(sec)}
+                      style={[
+                        styles.durationChip,
+                        active && (isOverLimit ? styles.durationChipWarnActive : styles.durationChipActive),
+                      ]}>
+                      <Text
+                        style={[
+                          styles.durationChipText,
+                          active && (isOverLimit ? styles.durationTextWarn : styles.durationTextActive),
+                        ]}>
+                        {isOverLimit ? `Uji ${sec}d` : `${sec} dtk`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={[styles.previewCard, (isMandorTest || projectedOverdose) && styles.previewCardWarn]}>
+                <View style={styles.previewRow}>
+                  <Ionicons
+                    name={isMandorTest || projectedOverdose ? 'alert-circle-outline' : 'flask-outline'}
+                    size={16}
+                    color={isMandorTest || projectedOverdose ? FarmColors.dotWarning : FarmColors.emeraldDark}
+                  />
+                  <Text
+                    style={[
+                      styles.previewText,
+                      (isMandorTest || projectedOverdose) && styles.previewTextWarn,
+                    ]}>
+                    {isMandorTest
+                      ? `Uji Guardrail Mandor: ${doseDuration} dtk > batas keras ${PRD_LIMITS.maxDoseSec} dtk (akan diblokir)`
+                      : `Estimasi: +${estGainPpm} ppm → ~${projectedPpm} ppm (${
+                          projectedOverdose
+                            ? 'Risiko > 1.050 ppm'
+                            : projectedSafe
+                              ? 'Zona Target Ideal'
+                              : 'Masih di bawah 800 ppm'
+                        })`}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Manual Timer Controls with live countdown progress */}
               <Text style={styles.sectionLabel}>Kontrol Manual Ber-Timer (ESP32 Relay)</Text>
               <View style={styles.actionGrid}>
                 <Pressable
-                  disabled={emergencyLocked || cooldownRemaining > 0}
+                  disabled={doseDisabled}
                   onPress={() => handleManual('pump_dose')}
                   style={[
                     styles.actionTile,
-                    (emergencyLocked || cooldownRemaining > 0) && styles.actionTileDisabled,
+                    isMandorTest && styles.actionTileTest,
+                    doseDisabled && styles.actionTileDisabled,
                   ]}>
                   <View style={styles.tileIconBadge}>
-                    <Ionicons name="water" size={18} color={FarmColors.dotWarning} />
+                    <Ionicons
+                      name={isMandorTest ? 'shield-outline' : 'water'}
+                      size={18}
+                      color={FarmColors.dotWarning}
+                    />
                   </View>
-                  <Text style={styles.actionTitle}>Dosing 2 dtk</Text>
-                  <Text style={styles.actionSub}>
-                    {cooldownRemaining > 0 ? `Cooldown ${cooldownRemaining}s` : 'Max 5s'}
+                  <Text style={styles.actionTitle}>
+                    {isMandorTest ? `Uji ${doseDuration} dtk` : `Dosing ${doseDuration} dtk`}
                   </Text>
+                  <Text style={styles.actionSub}>
+                    {telemetry.pumpDoseOn
+                      ? 'Menetes...'
+                      : cooldownRemaining > 0 && !isMandorTest
+                        ? `Cooldown ${cooldownRemaining}d`
+                        : isMandorTest
+                          ? 'Tes Blokir'
+                          : 'Max 5 dtk'}
+                  </Text>
+                  {cooldownRemaining > 0 ? (
+                    <View style={styles.progressTrack}>
+                      <View
+                        style={[
+                          styles.progressFill,
+                          { width: `${Math.max(4, cooldownPct)}%`, backgroundColor: FarmColors.dotWarning },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
                 </Pressable>
 
                 <Pressable
@@ -143,8 +248,22 @@ export function QuickActionSheet() {
                   </View>
                   <Text style={styles.actionTitle}>Sirkulasi 15 dtk</Text>
                   <Text style={styles.actionSub}>
-                    {telemetry.pumpCircOn ? 'Sedang Aktif' : 'Homogenisasi'}
+                    {interlockRemaining > 0
+                      ? `Aktif ${interlockRemaining}d`
+                      : telemetry.pumpCircOn
+                        ? 'Sedang Aktif'
+                        : 'Homogenisasi'}
                   </Text>
+                  {interlockRemaining > 0 ? (
+                    <View style={styles.progressTrack}>
+                      <View
+                        style={[
+                          styles.progressFill,
+                          { width: `${Math.max(6, interlockPct)}%`, backgroundColor: FarmColors.dotInfo },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
                 </Pressable>
 
                 <Pressable
@@ -189,7 +308,7 @@ export function QuickActionSheet() {
                 <Pressable
                   onPress={() => {
                     clearEmergencyLock();
-                    setFeedback('Kunci Emergency Stop dibuka (mode tetap MANUAL).');
+                    setFeedback({ ok: true, text: 'Kunci Emergency Stop dibuka (mode tetap MANUAL).' });
                   }}
                   style={styles.unlockBtn}>
                   <Ionicons name="lock-open" size={18} color="#FFFFFF" />
@@ -199,7 +318,10 @@ export function QuickActionSheet() {
                 <Pressable
                   onPress={() => {
                     triggerEmergencyStop();
-                    setFeedback('EMERGENCY STOP: Semua relay diputus & sistem dikunci ke MANUAL.');
+                    setFeedback({
+                      ok: false,
+                      text: 'EMERGENCY STOP: Semua relay diputus & sistem dikunci ke MANUAL.',
+                    });
                   }}
                   style={styles.eStopBtn}>
                   <Ionicons name="hand-left" size={18} color="#FFFFFF" />
@@ -252,7 +374,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 32,
-    gap: 14,
+    gap: 12,
   },
   handle: {
     width: 46,
@@ -294,12 +416,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(218, 248, 188, 0.68)',
+    backgroundColor: 'rgba(218, 248, 188, 0.72)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.88)',
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: FarmRadius.sm,
+  },
+  feedbackPillWarn: {
+    backgroundColor: 'rgba(255, 237, 213, 0.85)',
+    borderColor: 'rgba(234, 88, 12, 0.35)',
   },
   feedbackText: {
     flex: 1,
@@ -307,6 +433,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: FarmColors.emeraldDark,
+  },
+  feedbackTextWarn: {
+    color: '#9A3412',
   },
   primaryBtnWrap: {
     borderRadius: FarmRadius.md,
@@ -354,6 +483,67 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     marginTop: 2,
   },
+  durationRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  durationChip: {
+    flex: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.42)',
+    borderWidth: 1.2,
+    borderColor: 'rgba(255, 255, 255, 0.86)',
+    borderRadius: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  durationChipActive: {
+    backgroundColor: 'rgba(206, 246, 166, 0.72)',
+    borderColor: FarmColors.limeMid,
+  },
+  durationChipWarnActive: {
+    backgroundColor: 'rgba(255, 237, 213, 0.84)',
+    borderColor: FarmColors.dotWarning,
+  },
+  durationChipText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 11,
+    fontWeight: '600',
+    color: FarmColors.inkSecondary,
+  },
+  durationTextActive: {
+    color: FarmColors.emeraldDark,
+  },
+  durationTextWarn: {
+    color: '#9A3412',
+  },
+  previewCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.50)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    borderRadius: FarmRadius.sm,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  previewCardWarn: {
+    backgroundColor: 'rgba(255, 243, 224, 0.76)',
+    borderColor: 'rgba(234, 88, 12, 0.34)',
+  },
+  previewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  previewText: {
+    flex: 1,
+    fontFamily: FarmFonts.mono,
+    fontSize: 11,
+    fontWeight: '500',
+    color: FarmColors.emeraldDark,
+    lineHeight: 16,
+  },
+  previewTextWarn: {
+    color: '#9A3412',
+  },
   actionGrid: {
     flexDirection: 'row',
     gap: 10,
@@ -366,6 +556,9 @@ const styles = StyleSheet.create({
     borderWidth: 1.2,
     borderColor: 'rgba(255, 255, 255, 0.86)',
     gap: 5,
+  },
+  actionTileTest: {
+    borderColor: 'rgba(234, 88, 12, 0.55)',
   },
   actionTileDisabled: {
     opacity: 0.48,
@@ -392,6 +585,17 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '500',
     color: FarmColors.inkSecondary,
+  },
+  progressTrack: {
+    height: 3.5,
+    borderRadius: 2,
+    backgroundColor: 'rgba(15, 28, 19, 0.10)',
+    overflow: 'hidden',
+    marginTop: 2,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 2,
   },
   scenarioRow: {
     flexDirection: 'row',

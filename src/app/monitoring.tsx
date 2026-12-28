@@ -1,118 +1,211 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Defs, LinearGradient as SvgLinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import Svg, { Defs, LinearGradient as SvgLinearGradient, Path, Stop } from 'react-native-svg';
 
 import { AtmosphericBackdrop } from '@/components/farmcrew/atmospheric-backdrop';
 import { GlassCard } from '@/components/farmcrew/glass-card';
+import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
 import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
-import { useFarmCrew } from '@/store/farmcrew-store';
+import { TelemetrySample, useFarmCrew } from '@/store/farmcrew-store';
 
 type TimeRangeKey = '12h' | '24h' | '48h' | 'week' | 'month';
+type SensorLensKey = 'combined' | 'tds' | 'climate';
 
-const TIME_RANGES: { key: TimeRangeKey; label: string; factor: number; hoursDone: number; totalHours: number }[] = [
-  { key: '12h', label: '12h', factor: 1, hoursDone: 139, totalHours: 160 },
-  { key: '24h', label: '24h', factor: 0.96, hoursDone: 142, totalHours: 160 },
-  { key: '48h', label: '48h', factor: 0.93, hoursDone: 148, totalHours: 160 },
-  { key: 'week', label: '1 Minggu', factor: 0.91, hoursDone: 152, totalHours: 160 },
-  { key: 'month', label: '1 Bulan', factor: 0.95, hoursDone: 156, totalHours: 160 },
+const TIME_RANGES: { key: TimeRangeKey; label: string; totalHours: number; sliceCount: number }[] = [
+  { key: '12h', label: '12h', totalHours: 12, sliceCount: 24 },
+  { key: '24h', label: '24h', totalHours: 24, sliceCount: 30 },
+  { key: '48h', label: '48h', totalHours: 48, sliceCount: 34 },
+  { key: 'week', label: '1 Minggu', totalHours: 168, sliceCount: 38 },
+  { key: 'month', label: '1 Bulan', totalHours: 720, sliceCount: 40 },
 ];
 
-const BAR_COUNT = 52;
+const SENSOR_LENSES: { key: SensorLensKey; label: string }[] = [
+  { key: 'combined', label: 'Kesehatan Bak (TDS + DHT22)' },
+  { key: 'tds', label: 'Nutrisi AB Mix (Analog TDS)' },
+  { key: 'climate', label: 'Iklim Kanopi (DHT22)' },
+];
 
-// 3-group dot-matrix pattern matching the reference card (cols of dot heights)
-const ORANGE_COLS = [1, 2, 3, 2, 2, 2];
-const GREEN_COLS = [1, 1, 2, 2, 1, 1];
-const LIGHT_COLS = [2, 1, 1];
-
-function lerpChannel(a: number, b: number, t: number): number {
-  return Math.round(a + (b - a) * t);
+function computeVpdKpa(tempC: number, rh: number): string {
+  const svp = 0.61078 * Math.exp((17.27 * tempC) / (tempC + 237.3));
+  const vpd = svp * (1 - rh / 100);
+  return vpd.toFixed(2);
 }
 
-function getSpectrumColor(index: number, total: number, healthRatio: number): string {
-  const t = index / Math.max(1, total - 1);
-  // Shift neutral zone slightly earlier when tank health is high
-  const greenStart = 0.56 - (healthRatio - 0.5) * 0.22;
+function buildDotColumns(count: number, maxCols: number): number[] {
+  if (count <= 0) return [0];
+  const capped = Math.min(count, maxCols * 3);
+  const cols: number[] = [];
+  let rem = capped;
+  while (rem > 0 && cols.length < maxCols) {
+    const height = Math.min(3, Math.max(1, Math.ceil(rem / (maxCols - cols.length))));
+    cols.push(height);
+    rem -= height;
+  }
+  return cols;
+}
 
-  if (t < 0.28) {
-    const localT = t / 0.28;
-    const r = lerpChannel(224, 214, localT);
-    const g = lerpChannel(106, 156, localT);
-    const b = lerpChannel(84, 118, localT);
-    return `rgb(${r}, ${g}, ${b})`;
+function getSampleBarState(
+  sample: TelemetrySample,
+  lens: SensorLensKey,
+  emergencyLocked: boolean,
+): { heightPct: number; color: string; ok: boolean } {
+  if (emergencyLocked) {
+    return { heightPct: 48, color: '#94A3B8', ok: false };
   }
-  if (t < greenStart) {
-    const localT = (t - 0.28) / Math.max(0.01, greenStart - 0.28);
-    const r = lerpChannel(214, 174, localT);
-    const g = lerpChannel(156, 192, localT);
-    const b = lerpChannel(118, 166, localT);
-    return `rgb(${r}, ${g}, ${b})`;
+
+  if (lens === 'tds') {
+    const ok =
+      sample.tdsPpm >= PRD_LIMITS.targetPpmMin && sample.tdsPpm <= PRD_LIMITS.targetPpmMax;
+    const norm = Math.max(0.28, Math.min(1, (sample.tdsPpm - 380) / 800));
+    return {
+      heightPct: Math.round(norm * 100),
+      color: ok ? FarmColors.dotOptimal : FarmColors.dotWarning,
+      ok,
+    };
   }
-  const localT = (t - greenStart) / Math.max(0.01, 1 - greenStart);
-  const r = lerpChannel(166, 98, localT);
-  const g = lerpChannel(202, 176, localT);
-  const b = lerpChannel(140, 42, localT);
-  return `rgb(${r}, ${g}, ${b})`;
+
+  if (lens === 'climate') {
+    const ok =
+      sample.temperature >= PRD_LIMITS.targetTempMin &&
+      sample.temperature <= PRD_LIMITS.targetTempMax;
+    const norm = Math.max(0.28, Math.min(1, (sample.temperature - 19) / 18));
+    return {
+      heightPct: Math.round(norm * 100),
+      color: ok ? FarmColors.dotInfo : FarmColors.dotWarning,
+      ok,
+    };
+  }
+
+  const norm = Math.max(0.32, Math.min(1, sample.healthScore / 100));
+  return {
+    heightPct: Math.round(norm * 100),
+    color: sample.inTarget ? FarmColors.dotOptimal : FarmColors.dotWarning,
+    ok: sample.inTarget,
+  };
 }
 
 export default function MonitoringScreen() {
   const insets = useSafeAreaInsets();
   const {
     telemetry,
+    telemetryHistory,
+    agentHistory,
+    logs,
     healthScore,
-    netpots,
     latestAgentRun,
+    pendingApprovals,
+    cooldownRemaining,
+    interlockRemaining,
     emergencyLocked,
     runAgentTick,
+    approveCommand,
+    rejectCommand,
     setQuickSheetOpen,
   } = useFarmCrew();
 
   const [rangeKey, setRangeKey] = useState<TimeRangeKey>('12h');
-  const [unitIndex, setUnitIndex] = useState(0); // 0 = whole tank, 1..6 = Netpot #1..#6
+  const [lensIndex, setLensIndex] = useState(0);
+  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
 
-  const unitLabels = useMemo(
-    () => [
-      'Pakcoy Bak #01 • 6 Netpot',
-      ...netpots.map((np) => `${np.label} • Vigor ${np.vigorScore}%`),
-    ],
-    [netpots],
+  const activeRange = TIME_RANGES.find((r) => r.key === rangeKey) ?? TIME_RANGES[0];
+  const activeLens = SENSOR_LENSES[lensIndex];
+
+  const windowSamples = useMemo(
+    () => telemetryHistory.slice(-activeRange.sliceCount),
+    [activeRange.sliceCount, telemetryHistory],
   );
 
-  const activeRange = TIME_RANGES.find((r) => r.key === rangeKey) ?? TIME_RANGES[0];
+  const selectedSample = useMemo(
+    () => windowSamples.find((s) => s.id === selectedSampleId) ?? null,
+    [selectedSampleId, windowSamples],
+  );
 
-  const matchRate = useMemo(() => {
-    const unitOffset = unitIndex === 0 ? 0 : (unitIndex % 2 === 0 ? -1 : 1);
-    const raw = Math.round(healthScore * activeRange.factor + unitOffset);
-    return Math.max(40, Math.min(99, raw));
-  }, [activeRange.factor, healthScore, unitIndex]);
+  // Real metrics derived strictly from TDS V1.0 + DHT22 + 3 Relays
+  const stats = useMemo(() => {
+    const count = Math.max(1, windowSamples.length);
+    const tdsList = windowSamples.map((s) => s.tdsPpm);
+    const tempList = windowSamples.map((s) => s.temperature);
+
+    const minTds = Math.min(...tdsList);
+    const maxTds = Math.max(...tdsList);
+    const avgTds = Math.round(tdsList.reduce((acc, v) => acc + v, 0) / count);
+    const tdsDrift = windowSamples.length >= 2
+      ? windowSamples[windowSamples.length - 1].tdsPpm - windowSamples[0].tdsPpm
+      : 0;
+
+    const avgTemp = (tempList.reduce((acc, v) => acc + v, 0) / count).toFixed(1);
+    const inTargetCount = windowSamples.filter((s) =>
+      activeLens.key === 'tds'
+        ? s.tdsPpm >= PRD_LIMITS.targetPpmMin && s.tdsPpm <= PRD_LIMITS.targetPpmMax
+        : activeLens.key === 'climate'
+          ? s.temperature >= PRD_LIMITS.targetTempMin && s.temperature <= PRD_LIMITS.targetTempMax
+          : s.inTarget,
+    ).length;
+
+    const matchPct = Math.round((inTargetCount / count) * 100);
+    const overallInTargetPct =
+      windowSamples.filter((s) => s.inTarget).length / count;
+    const optimalHours = Number((activeRange.totalHours * overallInTargetPct).toFixed(1));
+
+    return {
+      minTds,
+      maxTds,
+      avgTds,
+      tdsDrift,
+      avgTemp,
+      matchPct,
+      optimalHours,
+    };
+  }, [activeLens.key, activeRange.totalHours, windowSamples]);
+
+  const dosingStats = useMemo(() => {
+    const doseLogs = logs.filter(
+      (l) => l.target === 'pump_dose' && (l.status === 'executed' || l.status === 'approved'),
+    );
+    const totalSec = doseLogs.reduce((acc, l) => acc + l.durationSec, 0);
+    return { count: doseLogs.length, totalSec };
+  }, [logs]);
+
+  const agentCounts = useMemo(() => {
+    let anomalies = 0;
+    let executed = 0;
+    let standby = 0;
+    for (const run of agentHistory) {
+      if (run.mandorVerdict === 'blocked' || run.mandorVerdict === 'pending_approval') {
+        anomalies += 1;
+      } else if (run.mandorVerdict === 'approved') {
+        executed += 1;
+      } else {
+        standby += 1;
+      }
+    }
+    return { anomalies, executed, standby };
+  }, [agentHistory]);
+
+  const orangeCols = useMemo(() => buildDotColumns(agentCounts.anomalies, 5), [agentCounts.anomalies]);
+  const greenCols = useMemo(() => buildDotColumns(agentCounts.executed, 5), [agentCounts.executed]);
+  const lightCols = useMemo(() => buildDotColumns(agentCounts.standby, 5), [agentCounts.standby]);
 
   const deltaBadge = useMemo(() => {
-    if (emergencyLocked) return 'STOP';
-    if (telemetry.tdsPpm < PRD_LIMITS.targetPpmMin) return '-18%';
-    if (telemetry.temperature > PRD_LIMITS.targetTempMax) return '-9%';
-    return `+${Math.max(6, Math.round((healthScore - 75) * 0.75))}%`;
+    if (emergencyLocked) return 'E-STOP';
+    if (telemetry.tdsPpm < PRD_LIMITS.targetPpmMin) return 'TDS RENDAH';
+    if (telemetry.temperature > PRD_LIMITS.targetTempMax) return 'SUHU TINGGI';
+    return `${healthScore}% Skor`;
   }, [emergencyLocked, healthScore, telemetry.tdsPpm, telemetry.temperature]);
 
-  const spectrumBars = useMemo(() => {
-    const ratio = healthScore / 100;
-    return Array.from({ length: BAR_COUNT }, (_, idx) => {
-      const wave = Math.sin((idx + unitIndex * 3) * 0.32) * 3.5;
-      const height = Math.round(28 + wave);
-      return {
-        idx,
-        height,
-        color: getSpectrumColor(idx, BAR_COUNT, ratio),
-      };
-    });
-  }, [healthScore, unitIndex]);
+  const vpdKpa = useMemo(
+    () => computeVpdKpa(telemetry.temperature, telemetry.humidity),
+    [telemetry.humidity, telemetry.temperature],
+  );
 
-  const cycleUnit = (delta: number) => {
-    setUnitIndex((prev) => (prev + delta + unitLabels.length) % unitLabels.length);
+  const cycleLens = (delta: number) => {
+    setSelectedSampleId(null);
+    setLensIndex((prev) => (prev + delta + SENSOR_LENSES.length) % SENSOR_LENSES.length);
   };
 
   const handleRescan = () => {
@@ -127,6 +220,18 @@ export default function MonitoringScreen() {
       router.replace('/');
     }
   };
+
+  const activeRelaySummary = telemetry.pumpDoseOn
+    ? 'Pompa Dosing ON'
+    : telemetry.pumpCircOn
+      ? interlockRemaining > 0
+        ? `Sirkulasi Interlock ${interlockRemaining}d`
+        : 'Pompa Sirkulasi ON'
+      : telemetry.fanOn
+        ? 'Cooling Fan ON'
+        : cooldownRemaining > 0
+          ? `Cooldown ${cooldownRemaining}d`
+          : '3 Relay Standby';
 
   const iconButton = (icon: keyof typeof Ionicons.glyphMap, onPress: () => void, label: string) => (
     <Pressable
@@ -143,6 +248,8 @@ export default function MonitoringScreen() {
     </Pressable>
   );
 
+  const pendingAction = pendingApprovals[0] ?? null;
+
   return (
     <View style={styles.root}>
       <AtmosphericBackdrop />
@@ -157,14 +264,14 @@ export default function MonitoringScreen() {
             paddingBottom: Math.max(insets.bottom + 28, 34),
           },
         ]}>
-        {/* Top Nav Header (matching reference Sprout Monitoring) */}
+        {/* Top Nav */}
         <View style={styles.topNav}>
           {iconButton('chevron-back', handleBack, 'Kembali ke Status')}
-          <Text style={styles.navTitle}>Pakcoy Monitoring</Text>
+          <Text style={styles.navTitle}>Monitoring Bak #01</Text>
           {iconButton('options-outline', () => setQuickSheetOpen(true), 'Buka Aksi Cepat & Simulator')}
         </View>
 
-        {/* Horizontal Time-Range Pill Strip */}
+        {/* Time-Range Pills */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -174,7 +281,10 @@ export default function MonitoringScreen() {
             return (
               <Pressable
                 key={item.key}
-                onPress={() => setRangeKey(item.key)}
+                onPress={() => {
+                  setSelectedSampleId(null);
+                  setRangeKey(item.key);
+                }}
                 style={[styles.rangeChipOuter, FarmShadow]}>
                 {active ? (
                   <LinearGradient
@@ -194,60 +304,100 @@ export default function MonitoringScreen() {
           })}
         </ScrollView>
 
-        {/* Top Frosted Card: Tank Block & Spectrum Match Rate */}
+        {/* Top Card: Real 2-Sensor Spectrum & Tap-to-Inspect */}
         <GlassCard variant="strong" style={styles.blockCard}>
           <View style={styles.blockHeader}>
-            <Text style={styles.blockTitle}>Pakcoy - Bak #01</Text>
+            <View>
+              <Text style={styles.blockTitle}>Pakcoy - Bak #01</Text>
+              <Text style={styles.syncSub}>
+                ESP32 {telemetry.esp32Status === 'online' ? 'Online' : 'Simulasi'} • Sync {telemetry.updatedAt}
+              </Text>
+            </View>
             <View style={styles.deltaPill}>
               <Text style={styles.deltaText}>{deltaBadge}</Text>
             </View>
           </View>
 
-          {/* Spectrum Vertical Bar Chart */}
-          <View style={styles.spectrumWrap}>
-            <Svg width="100%" height={40} viewBox={`0 0 ${BAR_COUNT * 6} 40`} preserveAspectRatio="none">
-              {spectrumBars.map((bar) => (
-                <Rect
-                  key={bar.idx}
-                  x={bar.idx * 6 + 1.5}
-                  y={(40 - bar.height) / 2}
-                  width={2.6}
-                  height={bar.height}
-                  rx={1.3}
-                  fill={bar.color}
-                />
-              ))}
-            </Svg>
+          {/* Interactive Spectrum Timeline (from telemetryHistory) */}
+          <View style={styles.spectrumRow}>
+            {windowSamples.map((sample) => {
+              const bar = getSampleBarState(sample, activeLens.key, emergencyLocked);
+              const isSelected = selectedSampleId === sample.id;
+              return (
+                <Pressable
+                  key={sample.id}
+                  onPress={() => setSelectedSampleId(isSelected ? null : sample.id)}
+                  style={styles.spectrumBarHit}>
+                  <View
+                    style={[
+                      styles.spectrumBar,
+                      {
+                        height: `${bar.heightPct}%`,
+                        backgroundColor: bar.color,
+                        opacity: selectedSampleId && !isSelected ? 0.45 : 1,
+                      },
+                      isSelected && styles.spectrumBarSelected,
+                    ]}
+                  />
+                </Pressable>
+              );
+            })}
           </View>
+
+          {/* Tap-to-Inspect Readout OR Lens Summary */}
+          {selectedSample ? (
+            <View style={styles.inspectPill}>
+              <Ionicons name="time-outline" size={14} color={FarmColors.emeraldDark} />
+              <Text style={styles.inspectText} numberOfLines={1}>
+                {selectedSample.timestamp} • {selectedSample.tdsPpm} ppm • {selectedSample.temperature.toFixed(1)}°C • {selectedSample.humidity}% RH
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.lensStatsStrip}>
+              {activeLens.key === 'tds' ? (
+                <Text style={styles.lensStatsText}>
+                  Min {stats.minTds} • Avg {stats.avgTds} • Max {stats.maxTds} ppm • Drift {stats.tdsDrift >= 0 ? `+${stats.tdsDrift}` : stats.tdsDrift} ppm
+                </Text>
+              ) : activeLens.key === 'climate' ? (
+                <Text style={styles.lensStatsText}>
+                  Avg {stats.avgTemp}°C • Kelembapan {telemetry.humidity}% • VPD {vpdKpa} kPa
+                </Text>
+              ) : (
+                <Text style={styles.lensStatsText}>
+                  Target {PRD_LIMITS.targetPpmMin}–{PRD_LIMITS.targetPpmMax} ppm • {PRD_LIMITS.targetTempMin}–{PRD_LIMITS.targetTempMax}°C
+                </Text>
+              )}
+            </View>
+          )}
 
           <View style={styles.matchRow}>
             <Text style={styles.matchLabel}>Target Match Rate</Text>
-            <Text style={styles.matchValue}>{matchRate}% hari ini</Text>
+            <Text style={styles.matchValue}>{stats.matchPct}% dalam batas</Text>
           </View>
 
-          {/* Sub-unit selector bar (< Mossco Tree - A1201 >) */}
+          {/* 3 Real Sensor Lens Selector */}
           <View style={styles.unitSelector}>
             <Pressable
-              onPress={() => cycleUnit(-1)}
-              accessibilityLabel="Unit sebelumnya"
+              onPress={() => cycleLens(-1)}
+              accessibilityLabel="Lensa sensor sebelumnya"
               style={({ pressed }) => [styles.unitArrowBtn, pressed && { opacity: 0.7 }]}>
               <Ionicons name="chevron-back" size={16} color={FarmColors.ink} />
             </Pressable>
 
             <Text numberOfLines={1} style={styles.unitLabel}>
-              {unitLabels[unitIndex]}
+              {activeLens.label}
             </Text>
 
             <Pressable
-              onPress={() => cycleUnit(1)}
-              accessibilityLabel="Unit berikutnya"
+              onPress={() => cycleLens(1)}
+              accessibilityLabel="Lensa sensor berikutnya"
               style={({ pressed }) => [styles.unitArrowBtn, pressed && { opacity: 0.7 }]}>
               <Ionicons name="chevron-forward" size={16} color={FarmColors.ink} />
             </Pressable>
           </View>
         </GlassCard>
 
-        {/* Bottom Frosted Card: Photosynthesis / Nutrient Cycle + Dot Matrix + Botanical Branch + AI Insights */}
+        {/* Bottom Card: Stabilitas Lingkungan + Relay Dosing Tracking + Agent Dot Matrix + AI Insights */}
         <GlassCard style={styles.cycleCard}>
           {/* Decorative Pakcoy botanical branch entering from right edge */}
           <View pointerEvents="none" style={styles.branchArtwork}>
@@ -267,13 +417,11 @@ export default function MonitoringScreen() {
                 </SvgLinearGradient>
               </Defs>
 
-              {/* Main organic hydroponic stem from right edge */}
               <Path
                 d="M158 58 C126 62, 106 48, 86 28 C76 18, 62 20, 56 26 C64 32, 74 34, 82 44 C98 62, 124 76, 158 76 Z"
                 fill="url(#stemWood)"
                 opacity="0.88"
               />
-              {/* Sprouting botanical Pakcoy leaves along the stem */}
               <Path
                 d="M84 44 C64 36, 42 46, 36 66 C56 72, 76 64, 84 44 Z"
                 fill="url(#branchLeafA)"
@@ -297,18 +445,19 @@ export default function MonitoringScreen() {
           </View>
 
           <View style={styles.cycleHeader}>
-            <Text style={styles.cycleTitle}>Fotosintesis & Nutrisi</Text>
+            <Text style={styles.cycleTitle}>Stabilitas Lingkungan</Text>
             <View style={styles.deltaPill}>
-              <Text style={styles.deltaText}>+80%</Text>
+              <Text style={styles.deltaText}>{stats.matchPct}% optimal</Text>
             </View>
           </View>
 
-          {/* Hero hours readout + live sensor chips */}
+          {/* Time-in-Target Hero Readout */}
           <View style={styles.heroReadoutRow}>
-            <Text style={styles.heroBigNum}>{activeRange.hoursDone}</Text>
-            <Text style={styles.heroUnit}>j dari {activeRange.totalHours}j</Text>
+            <Text style={styles.heroBigNum}>{stats.optimalHours}</Text>
+            <Text style={styles.heroUnit}>j dari {activeRange.totalHours}j ideal</Text>
           </View>
 
+          {/* Live Sensor + Relay Dosing Chips */}
           <View style={styles.liveSubRow}>
             <View style={styles.liveChip}>
               <Text style={styles.liveChipText}>{telemetry.tdsPpm} ppm</Text>
@@ -319,16 +468,29 @@ export default function MonitoringScreen() {
             <View style={styles.liveChip}>
               <Text style={styles.liveChipText}>{telemetry.humidity}% RH</Text>
             </View>
+            <View style={styles.liveChip}>
+              <Text style={styles.liveChipText}>
+                Dosing {dosingStats.totalSec}d ({dosingStats.count}×)
+              </Text>
+            </View>
+            <View style={styles.liveChip}>
+              <Text style={styles.liveChipText}>{activeRelaySummary}</Text>
+            </View>
           </View>
 
-          {/* 3-Cluster Dot Matrix (Orange / Green / Frosted White) */}
-          <View style={styles.dotMatrixRow}>
-            <DotCluster columns={ORANGE_COLS} color={FarmColors.dotWarning} />
-            <DotCluster columns={GREEN_COLS} color={FarmColors.limeMid} />
-            <DotCluster columns={LIGHT_COLS} color="rgba(255, 255, 255, 0.92)" />
+          {/* 3-Cluster Dot Matrix from Real agentHistory */}
+          <View style={styles.dotMatrixSection}>
+            <View style={styles.dotMatrixRow}>
+              <DotCluster columns={orangeCols} color={FarmColors.dotWarning} />
+              <DotCluster columns={greenCols} color={FarmColors.limeMid} />
+              <DotCluster columns={lightCols} color="rgba(255, 255, 255, 0.92)" />
+            </View>
+            <Text style={styles.dotLegend}>
+              {agentCounts.anomalies} Anomali • {agentCounts.executed} Eksekusi • {agentCounts.standby} Standby (4 Agen AI)
+            </Text>
           </View>
 
-          {/* Inner Elevated Liquid Glass AI Insights Card */}
+          {/* Inner Elevated Liquid Glass AI Insights Card with Smart CTA */}
           <View style={[styles.insightOuter, FarmShadow]}>
             <LiquidGlassSurface
               intensity={80}
@@ -339,12 +501,73 @@ export default function MonitoringScreen() {
                 'rgba(255, 255, 255, 0.56)',
               ]}
               androidFallbackColor="rgba(255, 255, 255, 0.86)">
-              <InsightBody
-                summary={latestAgentRun.agronomistPlan}
-                observer={latestAgentRun.observerSummary}
-                scanStatus={scanStatus}
-                onRescan={handleRescan}
-              />
+              <View style={styles.insightInner}>
+                <View style={styles.insightTitleRow}>
+                  <Ionicons name="sparkles" size={16} color={FarmColors.emeraldDeep} />
+                  <Text style={styles.insightTitle}>AI Insights</Text>
+                </View>
+
+                <Text style={styles.insightCopy}>
+                  {pendingAction
+                    ? `${pendingAction.reason} ${pendingAction.mandorNote}`
+                    : `${latestAgentRun.agronomistPlan} ${latestAgentRun.observerSummary}`}
+                </Text>
+
+                {latestAgentRun.blockReason && !pendingAction ? (
+                  <Text style={styles.blockNote}>{latestAgentRun.blockReason}</Text>
+                ) : null}
+
+                {scanStatus ? <Text style={styles.scanFeedback}>{scanStatus}</Text> : null}
+
+                {pendingAction && !emergencyLocked ? (
+                  <View style={styles.pendingBtnRow}>
+                    <Pressable
+                      onPress={() => {
+                        rejectCommand(pendingAction.id);
+                        setScanStatus('Rekomendasi ditolak oleh pengguna.');
+                      }}
+                      style={({ pressed }) => [styles.rejectBtn, pressed && { opacity: 0.82 }]}>
+                      <Text style={styles.rejectText}>Tolak</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0}
+                      onPress={() => {
+                        approveCommand(pendingAction.id);
+                        setScanStatus('Aksi disetujui & dikirim ke relay ESP32.');
+                      }}
+                      style={({ pressed }) => [
+                        styles.rescanWrap,
+                        FarmShadow,
+                        pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0 && { opacity: 0.5 },
+                        pressed && { opacity: 0.9 },
+                      ]}>
+                      <LinearGradient
+                        colors={[FarmColors.limeMid, FarmColors.emeraldDeep]}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.rescanBtn}>
+                        <Text style={styles.rescanText}>
+                          {pendingAction.tool === 'dose_nutrient' && cooldownRemaining > 0
+                            ? `Tunggu ${cooldownRemaining}d`
+                            : `Setujui (${pendingAction.durationSec} dtk)`}
+                        </Text>
+                      </LinearGradient>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={handleRescan}
+                    style={({ pressed }) => [styles.rescanWrap, FarmShadow, pressed && { opacity: 0.9 }]}>
+                    <LinearGradient
+                      colors={[FarmColors.limeMid, FarmColors.emeraldDeep]}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={styles.rescanBtn}>
+                      <Text style={styles.rescanText}>Re-Scan 4 Agen AI</Text>
+                    </LinearGradient>
+                  </Pressable>
+                )}
+              </View>
             </LiquidGlassSurface>
           </View>
         </GlassCard>
@@ -363,45 +586,6 @@ function DotCluster({ columns, color }: { columns: number[]; color: string }) {
           ))}
         </View>
       ))}
-    </View>
-  );
-}
-
-function InsightBody({
-  summary,
-  observer,
-  scanStatus,
-  onRescan,
-}: {
-  summary: string;
-  observer: string;
-  scanStatus: string | null;
-  onRescan: () => void;
-}) {
-  return (
-    <View style={styles.insightInner}>
-      <View style={styles.insightTitleRow}>
-        <Ionicons name="sparkles" size={16} color={FarmColors.emeraldDeep} />
-        <Text style={styles.insightTitle}>AI Insights</Text>
-      </View>
-
-      <Text style={styles.insightCopy}>
-        {summary} {observer}
-      </Text>
-
-      {scanStatus ? <Text style={styles.scanFeedback}>{scanStatus}</Text> : null}
-
-      <Pressable
-        onPress={onRescan}
-        style={({ pressed }) => [styles.rescanWrap, FarmShadow, pressed && { opacity: 0.9 }]}>
-        <LinearGradient
-          colors={[FarmColors.limeMid, FarmColors.emeraldDeep]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.rescanBtn}>
-          <Text style={styles.rescanText}>Jadwalkan Re-Scan AI</Text>
-        </LinearGradient>
-      </Pressable>
     </View>
   );
 }
@@ -479,38 +663,91 @@ const styles = StyleSheet.create({
     color: FarmColors.inkSecondary,
   },
   blockCard: {
-    gap: 12,
+    gap: 10,
   },
   blockHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 8,
   },
   blockTitle: {
     fontFamily: FarmFonts.sans,
-    fontSize: 22,
+    fontSize: 21,
     fontWeight: '600',
     color: FarmColors.ink,
-    letterSpacing: -0.5,
+    letterSpacing: -0.4,
+  },
+  syncSub: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10.5,
+    fontWeight: '500',
+    color: FarmColors.inkSecondary,
+    marginTop: 2,
   },
   deltaPill: {
     backgroundColor: 'rgba(255, 255, 255, 0.72)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.94)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 10,
   },
   deltaText: {
     fontFamily: FarmFonts.mono,
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '600',
     color: FarmColors.inkSecondary,
   },
-  spectrumWrap: {
-    marginTop: 2,
+  spectrumRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    height: 46,
+    gap: 3,
+    marginTop: 4,
+  },
+  spectrumBarHit: {
+    flex: 1,
+    height: '100%',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+  },
+  spectrumBar: {
+    width: '72%',
+    minWidth: 2,
+    borderRadius: 2,
+  },
+  spectrumBarSelected: {
+    width: '100%',
+    borderWidth: 1,
+    borderColor: FarmColors.ink,
+  },
+  inspectPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(218, 248, 184, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.90)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  inspectText: {
+    flex: 1,
+    fontFamily: FarmFonts.mono,
+    fontSize: 11,
+    fontWeight: '600',
+    color: FarmColors.emeraldDark,
+  },
+  lensStatsStrip: {
     paddingVertical: 2,
+  },
+  lensStatsText: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 11,
+    fontWeight: '500',
+    color: FarmColors.inkSecondary,
   },
   matchRow: {
     flexDirection: 'row',
@@ -525,7 +762,7 @@ const styles = StyleSheet.create({
   },
   matchValue: {
     fontFamily: FarmFonts.mono,
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
     color: FarmColors.ink,
   },
@@ -560,7 +797,7 @@ const styles = StyleSheet.create({
   },
   cycleCard: {
     position: 'relative',
-    gap: 12,
+    gap: 11,
   },
   branchArtwork: {
     position: 'absolute',
@@ -583,14 +820,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 6,
-    marginTop: 4,
+    marginTop: 2,
   },
   heroBigNum: {
     fontFamily: FarmFonts.mono,
-    fontSize: 42,
+    fontSize: 40,
     fontWeight: '600',
     color: '#19214D',
-    letterSpacing: -1.5,
+    letterSpacing: -1.4,
     fontVariant: ['tabular-nums'],
   },
   heroUnit: {
@@ -609,20 +846,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.90)',
     paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingVertical: 3.5,
     borderRadius: FarmRadius.pill,
   },
   liveChipText: {
     fontFamily: FarmFonts.mono,
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '600',
     color: FarmColors.inkSecondary,
+  },
+  dotMatrixSection: {
+    gap: 6,
+    paddingVertical: 4,
   },
   dotMatrixRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 14,
-    paddingVertical: 6,
   },
   clusterRow: {
     flexDirection: 'row',
@@ -637,6 +877,12 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
+  },
+  dotLegend: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 10.5,
+    fontWeight: '500',
+    color: FarmColors.inkSecondary,
   },
   insightOuter: {
     borderRadius: FarmRadius.md,
@@ -667,17 +913,42 @@ const styles = StyleSheet.create({
     color: FarmColors.inkSecondary,
     lineHeight: 19,
   },
+  blockNote: {
+    fontFamily: FarmFonts.mono,
+    fontSize: 11,
+    fontWeight: '600',
+    color: FarmColors.dotWarning,
+  },
   scanFeedback: {
     fontFamily: FarmFonts.mono,
     fontSize: 11,
     fontWeight: '600',
     color: FarmColors.emeraldDark,
   },
+  pendingBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  rejectBtn: {
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: FarmRadius.sm,
+  },
+  rejectText: {
+    fontFamily: FarmFonts.sans,
+    fontSize: 13,
+    fontWeight: '600',
+    color: FarmColors.inkSecondary,
+  },
   rescanWrap: {
     alignSelf: 'flex-start',
     borderRadius: FarmRadius.sm,
     overflow: 'hidden',
-    marginTop: 2,
   },
   rescanBtn: {
     paddingHorizontal: 18,

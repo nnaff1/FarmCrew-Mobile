@@ -21,6 +21,19 @@ export interface TelemetryState {
   updatedAt: string;
 }
 
+export interface TelemetrySample {
+  id: string;
+  timestamp: string;
+  tdsPpm: number;
+  temperature: number;
+  humidity: number;
+  pumpCircOn: boolean;
+  pumpDoseOn: boolean;
+  fanOn: boolean;
+  healthScore: number;
+  inTarget: boolean;
+}
+
 export interface NetpotItem {
   id: number;
   label: string;
@@ -72,6 +85,8 @@ interface FarmCrewContextValue {
   interlockRemaining: number;
   healthScore: number;
   netpots: NetpotItem[];
+  telemetryHistory: TelemetrySample[];
+  agentHistory: AgentRunRecord[];
   latestAgentRun: AgentRunRecord;
   pendingApprovals: PendingApproval[];
   logs: ActuatorLog[];
@@ -84,7 +99,10 @@ interface FarmCrewContextValue {
   runAgentTick: () => void;
   approveCommand: (id: string) => void;
   rejectCommand: (id: string) => void;
-  triggerManualActuator: (target: 'pump_circ' | 'pump_dose' | 'fan') => { ok: boolean; message: string };
+  triggerManualActuator: (
+    target: 'pump_circ' | 'pump_dose' | 'fan',
+    durationSec?: number,
+  ) => { ok: boolean; message: string };
   triggerEmergencyStop: () => void;
   clearEmergencyLock: () => void;
 }
@@ -182,6 +200,129 @@ const INITIAL_AGENT_RUN: AgentRunRecord = {
   mandorVerdict: 'noop',
 };
 
+const INITIAL_AGENT_HISTORY: AgentRunRecord[] = [
+  INITIAL_AGENT_RUN,
+  {
+    id: 'run-h2',
+    timestamp: '13:33:55',
+    observerSummary: 'TDS 785 ppm pasca serapan vegetatif.',
+    agronomistPlan: 'Dosing AB Mix 2 detik untuk mengembalikan kepekatan ke >900 ppm.',
+    proposedTool: 'dose_nutrient',
+    proposedDurationSec: 2,
+    mandorVerdict: 'approved',
+  },
+  {
+    id: 'run-h3',
+    timestamp: '13:20:02',
+    observerSummary: 'Suhu kanopi naik 28.4°C.',
+    agronomistPlan: 'Nyalakan Cooling Fan 45 detik.',
+    proposedTool: 'set_fan',
+    proposedDurationSec: 45,
+    mandorVerdict: 'approved',
+  },
+  {
+    id: 'run-h4',
+    timestamp: '13:05:18',
+    observerSummary: 'TDS 760 ppm setelah jeda singkat.',
+    agronomistPlan: 'Usulan dosing 6 detik.',
+    proposedTool: 'dose_nutrient',
+    proposedDurationSec: 6,
+    mandorVerdict: 'blocked',
+    blockReason: 'Melampaui batas keras 5 detik.',
+  },
+  {
+    id: 'run-h5',
+    timestamp: '12:50:00',
+    observerSummary: 'TDS 905 ppm, suhu 26.1°C, kelembapan 67%.',
+    agronomistPlan: 'Kondisi optimal.',
+    proposedTool: 'none',
+    proposedDurationSec: 0,
+    mandorVerdict: 'noop',
+  },
+  {
+    id: 'run-h6',
+    timestamp: '12:35:00',
+    observerSummary: 'TDS 912 ppm, suhu 25.9°C, kelembapan 69%.',
+    agronomistPlan: 'Kondisi optimal.',
+    proposedTool: 'none',
+    proposedDurationSec: 0,
+    mandorVerdict: 'noop',
+  },
+  {
+    id: 'run-h7',
+    timestamp: '12:20:00',
+    observerSummary: 'TDS 918 ppm, suhu 26.0°C, kelembapan 68%.',
+    agronomistPlan: 'Kondisi optimal.',
+    proposedTool: 'none',
+    proposedDurationSec: 0,
+    mandorVerdict: 'noop',
+  },
+];
+
+function buildInitialTelemetryHistory(): TelemetrySample[] {
+  const samples: TelemetrySample[] = [];
+  const total = 40;
+  for (let i = 0; i < total; i++) {
+    const minsAgo = (total - 1 - i) * 18;
+    const totalMins = 13 * 60 + 35 - minsAgo;
+    const hh = String(Math.floor(((totalMins % 1440) + 1440) % 1440 / 60)).padStart(2, '0');
+    const mm = String(((totalMins % 60) + 60) % 60).padStart(2, '0');
+
+    // Reflect a brief nutrient dip around slots 12-16 and warm spike around slots 24-27 before stabilizing
+    let tdsPpm = 905 + ((i * 7) % 24) - 10;
+    let temperature = Number((26.0 + ((i % 5) - 2) * 0.25).toFixed(1));
+    let humidity = 67 + (i % 4);
+    let pumpCircOn = false;
+    let pumpDoseOn = false;
+    let fanOn = false;
+
+    if (i >= 11 && i <= 14) {
+      tdsPpm = 765 + (i - 11) * 10;
+    } else if (i === 15) {
+      tdsPpm = 835;
+      pumpDoseOn = true;
+      pumpCircOn = true;
+    } else if (i >= 24 && i <= 26) {
+      temperature = 28.4 + (i - 24) * 0.3;
+      humidity = 61;
+      fanOn = true;
+    }
+
+    const mockTelemetry: TelemetryState = {
+      tdsPpm,
+      temperature,
+      humidity,
+      pumpCircOn,
+      pumpDoseOn,
+      fanOn,
+      esp32Status: 'simulation',
+      source: 'sim',
+      updatedAt: `${hh}:${mm}:00`,
+    };
+    const inTarget =
+      tdsPpm >= PRD_LIMITS.targetPpmMin &&
+      tdsPpm <= PRD_LIMITS.targetPpmMax &&
+      temperature >= PRD_LIMITS.targetTempMin &&
+      temperature <= PRD_LIMITS.targetTempMax;
+
+    samples.push({
+      id: `hist-${i}`,
+      timestamp: `${hh}:${mm}:00`,
+      tdsPpm,
+      temperature,
+      humidity,
+      pumpCircOn,
+      pumpDoseOn,
+      fanOn,
+      healthScore: computeHealthScore(mockTelemetry, false),
+      inTarget,
+    });
+  }
+  return samples;
+}
+
+const INITIAL_TELEMETRY_HISTORY = buildInitialTelemetryHistory();
+
 export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   const [telemetry, setTelemetry] = useState<TelemetryState>({
     tdsPpm: 920,
@@ -203,6 +344,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const [interlockRemaining, setInterlockRemaining] = useState(0);
   const [latestAgentRun, setLatestAgentRun] = useState<AgentRunRecord>(INITIAL_AGENT_RUN);
+  const [agentHistory, setAgentHistory] = useState<AgentRunRecord[]>(INITIAL_AGENT_HISTORY);
+  const [telemetryHistory, setTelemetryHistory] = useState<TelemetrySample[]>(INITIAL_TELEMETRY_HISTORY);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
   const [logs, setLogs] = useState<ActuatorLog[]>(INITIAL_LOGS);
   const [quickSheetOpen, setQuickSheetOpen] = useState(false);
@@ -283,7 +426,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         );
         const driftHum = Math.round(prev.humidity + (targetHum - prev.humidity) * 0.12 + (Math.random() * 2 - 1));
 
-        return {
+        const nextState: TelemetryState = {
           ...prev,
           tdsPpm: clamp(prev.tdsPpm + driftPpm, 320, 1300),
           temperature: clamp(driftTemp, 19.0, 38.0),
@@ -292,6 +435,26 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           source: useSimulator ? 'sim' : 'hardware',
           updatedAt: formatTime(),
         };
+
+        const sample: TelemetrySample = {
+          id: `hist-${Date.now()}`,
+          timestamp: nextState.updatedAt,
+          tdsPpm: nextState.tdsPpm,
+          temperature: nextState.temperature,
+          humidity: nextState.humidity,
+          pumpCircOn: nextState.pumpCircOn,
+          pumpDoseOn: nextState.pumpDoseOn,
+          fanOn: nextState.fanOn,
+          healthScore: computeHealthScore(nextState, emergencyLocked),
+          inTarget:
+            nextState.tdsPpm >= PRD_LIMITS.targetPpmMin &&
+            nextState.tdsPpm <= PRD_LIMITS.targetPpmMax &&
+            nextState.temperature >= PRD_LIMITS.targetTempMin &&
+            nextState.temperature <= PRD_LIMITS.targetTempMax,
+        };
+        setTelemetryHistory((hist) => [...hist.slice(-39), sample]);
+
+        return nextState;
       });
     }, 4500);
 
@@ -300,7 +463,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       clearInterval(telemetryInterval);
       timersRef.current.forEach(clearTimeout);
     };
-  }, [scenario, useSimulator]);
+  }, [emergencyLocked, scenario, useSimulator]);
 
   const setAutonomyMode = useCallback(
     (mode: AutonomyMode) => {
@@ -320,11 +483,16 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     [emergencyLocked, pushLog],
   );
 
+  const recordAgentRun = useCallback((run: AgentRunRecord) => {
+    setLatestAgentRun(run);
+    setAgentHistory((prev) => [run, ...prev].slice(0, 30));
+  }, []);
+
   const runAgentEvaluation = useCallback(
     (snapshot: TelemetryState, mode: AutonomyMode, locked: boolean, currentCooldown: number) => {
       const now = formatTime();
       if (locked) {
-        setLatestAgentRun({
+        recordAgentRun({
           id: `run-${Date.now()}`,
           timestamp: now,
           observerSummary: `TDS ${snapshot.tdsPpm} ppm, Suhu ${snapshot.temperature}°C, Kelembapan ${snapshot.humidity}%.`,
@@ -341,7 +509,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       if (snapshot.tdsPpm < PRD_LIMITS.targetPpmMin) {
         const doseSec = snapshot.tdsPpm < 600 ? 3 : 2;
         if (currentCooldown > 0) {
-          setLatestAgentRun({
+          recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
             observerSummary: `Terdeteksi penurunan nutrisi: TDS ${snapshot.tdsPpm} ppm (di bawah ${PRD_LIMITS.targetPpmMin} ppm).`,
@@ -363,7 +531,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (mode === 'balanced') {
-          setLatestAgentRun({
+          recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
             observerSummary: `TDS turun ke ${snapshot.tdsPpm} ppm (target 800–1.050 ppm).`,
@@ -375,7 +543,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
           executeDoseWithInterlock(doseSec, 'agent', 'executed', 'Eksekusi otomatis pada mode Balanced');
         } else {
           const approvalId = `apr-${Date.now()}`;
-          setLatestAgentRun({
+          recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
             observerSummary: `TDS turun ke ${snapshot.tdsPpm} ppm (target 800–1.050 ppm).`,
@@ -404,7 +572,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       if (snapshot.temperature > PRD_LIMITS.targetTempMax) {
         if (mode === 'manual') {
           const approvalId = `apr-${Date.now()}`;
-          setLatestAgentRun({
+          recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
             observerSummary: `Suhu kanopi tinggi (${snapshot.temperature}°C > batas ${PRD_LIMITS.targetTempMax}°C).`,
@@ -426,7 +594,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
             ...prev.slice(0, 2),
           ]);
         } else {
-          setLatestAgentRun({
+          recordAgentRun({
             id: `run-${Date.now()}`,
             timestamp: now,
             observerSummary: `Suhu kanopi melonjak ke ${snapshot.temperature}°C (ambang maks ${PRD_LIMITS.targetTempMax}°C).`,
@@ -449,7 +617,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Optimal state
-      setLatestAgentRun({
+      recordAgentRun({
         id: `run-${Date.now()}`,
         timestamp: now,
         observerSummary: `Pembacaan normal: ${snapshot.tdsPpm} ppm, ${snapshot.temperature}°C, ${snapshot.humidity}% RH.`,
@@ -459,7 +627,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         mandorVerdict: 'noop',
       });
     },
-    [executeDoseWithInterlock, pushLog],
+    [executeDoseWithInterlock, pushLog, recordAgentRun],
   );
 
   const runAgentTick = useCallback(() => {
@@ -531,16 +699,37 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   );
 
   const triggerManualActuator = useCallback(
-    (target: 'pump_circ' | 'pump_dose' | 'fan'): { ok: boolean; message: string } => {
+    (
+      target: 'pump_circ' | 'pump_dose' | 'fan',
+      durationSec = 2,
+    ): { ok: boolean; message: string } => {
       if (emergencyLocked) {
         return { ok: false, message: 'Sistem terkunci EMERGENCY STOP. Pulihkan sistem terlebih dahulu.' };
       }
       if (target === 'pump_dose') {
+        if (durationSec > PRD_LIMITS.maxDoseSec) {
+          pushLog({
+            target: 'pump_dose',
+            label: 'Pompa Dosing AB Mix',
+            durationSec,
+            triggeredBy: 'user',
+            status: 'blocked',
+            note: `Diblokir Mandor: durasi ${durationSec} dtk melampaui hard limit ${PRD_LIMITS.maxDoseSec} dtk`,
+          });
+          return {
+            ok: false,
+            message: `Diblokir Risk Gate Mandor: durasi ${durationSec} dtk melebihi batas keras ${PRD_LIMITS.maxDoseSec} dtk!`,
+          };
+        }
         if (cooldownRemaining > 0) {
           return { ok: false, message: `Risk Gate Mandor: Cooldown dosing masih ${cooldownRemaining} detik.` };
         }
-        executeDoseWithInterlock(2, 'user', 'executed', 'Kontrol manual singkat (Dosing 2 dtk)');
-        return { ok: true, message: 'Dosing 2 detik berjalan (auto-sirkulasi 15 detik menyusul).' };
+        const safeSec = clamp(durationSec, 1, PRD_LIMITS.maxDoseSec);
+        executeDoseWithInterlock(safeSec, 'user', 'executed', `Kontrol manual (Dosing ${safeSec} dtk)`);
+        return {
+          ok: true,
+          message: `Dosing ${safeSec} dtk berjalan (auto-sirkulasi ${PRD_LIMITS.interlockCircSec} dtk menyusul).`,
+        };
       }
       if (target === 'pump_circ') {
         setTelemetry((prev) => ({ ...prev, pumpCircOn: true, updatedAt: formatTime() }));
@@ -641,6 +830,8 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     interlockRemaining,
     healthScore,
     netpots,
+    telemetryHistory,
+    agentHistory,
     latestAgentRun,
     pendingApprovals,
     logs,
