@@ -129,6 +129,7 @@ export interface ActuatorLog {
 
 interface FarmCrewContextValue {
   user: UserAccount;
+  authReady: boolean;
   cloudSyncState: CloudSyncState;
   cloudSyncNote: string | null;
   pods: FarmPod[];
@@ -474,13 +475,59 @@ function buildInitialTelemetryHistory(): TelemetrySample[] {
 
 const INITIAL_TELEMETRY_HISTORY = buildInitialTelemetryHistory();
 
+const DUMMY_ADMIN_USER = {
+  id: 'usr-admin-dummy',
+  email: 'admin@gmail.com',
+  password: 'admin123',
+  fullName: 'Admin FarmCrew',
+} as const;
+
+const DUMMY_SESSION_KEY = 'farmcrew_dummy_session_v1';
+
+function readDummySession(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(DUMMY_SESSION_KEY) === DUMMY_ADMIN_USER.email;
+  } catch {
+    return false;
+  }
+}
+
+function writeDummySession(active: boolean) {
+  try {
+    if (active) {
+      globalThis.localStorage?.setItem(DUMMY_SESSION_KEY, DUMMY_ADMIN_USER.email);
+    } else {
+      globalThis.localStorage?.removeItem(DUMMY_SESSION_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
 export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<UserAccount>({
-    id: 'usr-01',
-    email: 'affan@farmcrew.id',
-    fullName: 'Affan',
-    authenticated: !isSupabaseConfigured,
+  const dummySessionRef = useRef(false);
+  const [user, setUser] = useState<UserAccount>(() => {
+    const hasDummySession = readDummySession();
+    if (hasDummySession) {
+      return {
+        id: DUMMY_ADMIN_USER.id,
+        email: DUMMY_ADMIN_USER.email,
+        fullName: DUMMY_ADMIN_USER.fullName,
+        authenticated: true,
+      };
+    }
+    return {
+      id: 'usr-01',
+      email: 'affan@farmcrew.id',
+      fullName: 'Affan',
+      authenticated: false,
+    };
   });
+  const [authReady, setAuthReady] = useState<boolean>(() => !supabase || readDummySession());
+
+  useEffect(() => {
+    dummySessionRef.current = readDummySession();
+  }, []);
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(
     isSupabaseConfigured ? 'guest' : 'disabled',
   );
@@ -680,6 +727,9 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
         authUser.user_metadata?.full_name ?? (userEmail.split('@')[0] || 'Operator'),
       );
 
+      dummySessionRef.current = false;
+      writeDummySession(false);
+
       setUser({
         id: authUser.id,
         email: userEmail,
@@ -802,18 +852,25 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
     if (!supabase) return;
     let active = true;
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      if (data.session?.user) {
-        syncFromSupabase(data.session.user);
-      }
-    });
+    supabase.auth
+      .getSession()
+      .then(async ({ data }) => {
+        if (!active) return;
+        if (data.session?.user) {
+          await syncFromSupabase(data.session.user);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setAuthReady(true);
+        }
+      });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
       if (session?.user) {
         syncFromSupabase(session.user);
-      } else {
+      } else if (!dummySessionRef.current) {
         setUser({
           id: 'usr-01',
           email: 'affan@farmcrew.id',
@@ -1921,7 +1978,23 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
       if (password.length < 6) {
         return { ok: false, message: 'Password minimal 6 karakter.' };
       }
+      if (cleanEmail === DUMMY_ADMIN_USER.email && password === DUMMY_ADMIN_USER.password) {
+        dummySessionRef.current = true;
+        writeDummySession(true);
+        setUser({
+          id: DUMMY_ADMIN_USER.id,
+          email: DUMMY_ADMIN_USER.email,
+          fullName: DUMMY_ADMIN_USER.fullName,
+          authenticated: true,
+        });
+        setCloudSyncState(isSupabaseConfigured ? 'guest' : 'disabled');
+        setCloudSyncNote('Masuk menggunakan akun dummy lokal (admin@gmail.com).');
+        return { ok: true, message: 'Berhasil masuk sebagai Admin (Dummy).' };
+      }
       if (!supabase) {
+        if (cleanEmail === DUMMY_ADMIN_USER.email) {
+          return { ok: false, message: 'Password salah untuk akun dummy admin@gmail.com.' };
+        }
         setUser({
           id: `usr-${Date.now()}`,
           email: cleanEmail,
@@ -2020,11 +2093,18 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    dummySessionRef.current = false;
+    writeDummySession(false);
     if (supabase) {
       await supabase.auth.signOut();
     }
     setUser((prev) => ({ ...prev, authenticated: false }));
     setCloudSyncState(isSupabaseConfigured ? 'guest' : 'disabled');
+    setCloudSyncNote(
+      isSupabaseConfigured
+        ? 'Masuk dengan akun Supabase atau akun dummy untuk menyinkronkan kebun.'
+        : null,
+    );
   }, []);
 
   const healthScore = useMemo(
@@ -2108,6 +2188,7 @@ export function FarmCrewProvider({ children }: { children: React.ReactNode }) {
 
   const value: FarmCrewContextValue = {
     user,
+    authReady,
     cloudSyncState,
     cloudSyncNote,
     pods,

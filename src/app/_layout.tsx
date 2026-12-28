@@ -10,6 +10,7 @@ import {
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
+import { router, usePathname } from 'expo-router';
 import { Tabs, TabList, TabSlot, TabTrigger } from 'expo-router/ui';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
@@ -19,7 +20,7 @@ import { StyleSheet, View } from 'react-native';
 import { FloatingDock } from '@/components/farmcrew/floating-dock';
 import { PodPairingSheet } from '@/components/farmcrew/pod-pairing-sheet';
 import { QuickActionSheet } from '@/components/farmcrew/quick-action-sheet';
-import { FarmCrewProvider } from '@/store/farmcrew-store';
+import { FarmCrewProvider, useFarmCrew } from '@/store/farmcrew-store';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -59,7 +60,26 @@ export default function RootLayout() {
 
   return (
     <FarmCrewProvider>
-      <StatusBar style="dark" />
+      <AppShell />
+    </FarmCrewProvider>
+  );
+}
+
+function AppShell() {
+  const { user, authReady } = useFarmCrew();
+  const pathname = usePathname();
+  const needsAuthRedirect = !authReady || (!user.authenticated && pathname !== '/auth');
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user.authenticated && pathname !== '/auth') {
+      router.replace('/auth');
+    }
+  }, [authReady, pathname, user.authenticated]);
+
+  return (
+    <>
+      <StatusBar style={pathname === '/auth' ? 'light' : 'dark'} />
       <View style={styles.root}>
         <Tabs style={styles.tabs}>
           <TabSlot style={styles.tabSlot} />
@@ -73,10 +93,17 @@ export default function RootLayout() {
             <TabTrigger name="auth" href="/auth" />
           </TabList>
         </Tabs>
-        <QuickActionSheet />
-        <PodPairingSheet />
+        {user.authenticated ? (
+          <>
+            <QuickActionSheet />
+            <PodPairingSheet />
+          </>
+        ) : null}
+        {needsAuthRedirect ? (
+          <View pointerEvents="auto" style={[StyleSheet.absoluteFill, styles.authGateCover]} />
+        ) : null}
       </View>
-    </FarmCrewProvider>
+    </>
   );
 }
 
@@ -100,5 +127,8 @@ const styles = StyleSheet.create({
   },
   hiddenList: {
     display: 'none',
+  },
+  authGateCover: {
+    backgroundColor: '#0A120D',
   },
 });
