@@ -8,7 +8,7 @@ import { LiquidGlassSurface } from '@/components/farmcrew/liquid-glass-surface';
 import { FarmColors, FarmFonts, FarmRadius, FarmShadow, PRD_LIMITS } from '@/constants/farmcrew-theme';
 import { useFarmCrew } from '@/store/farmcrew-store';
 
-const DOSE_OPTIONS = [1, 2, 3, 5, 6] as const;
+const DOSE_OPTIONS = [1, 2, 3, 5] as const;
 
 export function QuickActionSheet() {
   const insets = useSafeAreaInsets();
@@ -40,19 +40,16 @@ export function QuickActionSheet() {
     setFeedback({ ok: res.ok, text: res.message });
   };
 
-  const isMandorTest = doseDuration > PRD_LIMITS.maxDoseSec;
   const estGainPpm = Math.round(doseDuration * 55 * activePod.tdsCalFactor);
   const projectedPpm = Math.min(1300, telemetry.tdsPpm + estGainPpm);
-  const projectedOverdose = !isMandorTest && projectedPpm > activePod.ppmMax;
+  const projectedOverdose = projectedPpm > activePod.ppmMax;
   const projectedSafe =
-    !isMandorTest &&
-    projectedPpm >= activePod.ppmMin &&
-    projectedPpm <= activePod.ppmMax;
+    projectedPpm >= activePod.ppmMin && projectedPpm <= activePod.ppmMax;
 
   const cooldownPct = Math.round((cooldownRemaining / PRD_LIMITS.cooldownSec) * 100);
   const interlockPct = Math.round((interlockRemaining / PRD_LIMITS.interlockCircSec) * 100);
   const doseDisabled =
-    isViewer || emergencyLocked || doseDryRunLocked || (cooldownRemaining > 0 && !isMandorTest);
+    isViewer || emergencyLocked || doseDryRunLocked || cooldownRemaining > 0;
 
   return (
     <Modal
@@ -138,21 +135,13 @@ export function QuickActionSheet() {
                 <View style={styles.durationRow}>
                   {DOSE_OPTIONS.map((sec) => {
                     const active = doseDuration === sec;
-                    const isOverLimit = sec > PRD_LIMITS.maxDoseSec;
                     return (
                       <Pressable
                         key={sec}
                         onPress={() => setDoseDuration(sec)}
-                        style={[
-                          styles.durationChip,
-                          active && (isOverLimit ? styles.durationChipWarnActive : styles.durationChipActive),
-                        ]}>
-                        <Text
-                          style={[
-                            styles.durationChipText,
-                            active && (isOverLimit ? styles.durationTextWarn : styles.durationTextActive),
-                          ]}>
-                          {isOverLimit ? `Uji ${sec}d` : `${sec} dtk`}
+                        style={[styles.durationChip, active && styles.durationChipActive]}>
+                        <Text style={[styles.durationChipText, active && styles.durationTextActive]}>
+                          {sec} dtk
                         </Text>
                       </Pressable>
                     );
@@ -161,19 +150,14 @@ export function QuickActionSheet() {
 
                 <Text
                   numberOfLines={1}
-                  style={[
-                    styles.previewLine,
-                    (isMandorTest || projectedOverdose) && styles.previewLineWarn,
-                  ]}>
-                  {isMandorTest
-                    ? `Uji Guardrail Mandor: ${doseDuration} dtk > batas ${PRD_LIMITS.maxDoseSec} dtk (diblokir)`
-                    : `Estimasi dosing: +${estGainPpm} ppm → ~${projectedPpm} ppm • ${
-                        projectedOverdose
-                          ? `Melebihi ${activePod.ppmMax} ppm`
-                          : projectedSafe
-                            ? 'Target Ideal'
-                            : `Di bawah ${activePod.ppmMin} ppm`
-                      }`}
+                  style={[styles.previewLine, projectedOverdose && styles.previewLineWarn]}>
+                  {`Estimasi dosing: +${estGainPpm} ppm → ~${projectedPpm} ppm • ${
+                    projectedOverdose
+                      ? `Melebihi ${activePod.ppmMax} ppm`
+                      : projectedSafe
+                        ? 'Target Ideal'
+                        : `Di bawah ${activePod.ppmMin} ppm`
+                  }`}
                 </Text>
               </View>
 
@@ -182,21 +166,17 @@ export function QuickActionSheet() {
                 <Pressable
                   disabled={doseDisabled}
                   onPress={() => handleManual('pump_dose')}
-                  style={[
-                    styles.actionTile,
-                    isMandorTest && styles.actionTileTest,
-                    doseDisabled && styles.actionTileDisabled,
-                  ]}>
+                  style={[styles.actionTile, doseDisabled && styles.actionTileDisabled]}>
                   <View style={styles.tileTopRow}>
                     <View style={styles.tileIconBadge}>
                       <Ionicons
-                        name={doseDryRunLocked ? 'lock-closed' : isMandorTest ? 'shield-outline' : 'water'}
+                        name={doseDryRunLocked ? 'lock-closed' : 'water'}
                         size={16}
                         color={FarmColors.dotWarning}
                       />
                     </View>
                     <Text style={styles.actionTitle} numberOfLines={1}>
-                      {isMandorTest ? `Uji ${doseDuration} dtk` : `Dosing ${doseDuration} dtk`}
+                      {`Dosing ${doseDuration} dtk`}
                     </Text>
                   </View>
                   <Text style={styles.actionSub} numberOfLines={1}>
@@ -204,11 +184,9 @@ export function QuickActionSheet() {
                       ? 'Dry-Run Lock'
                       : telemetry.pumpDoseOn
                         ? 'Menetes...'
-                        : cooldownRemaining > 0 && !isMandorTest
+                        : cooldownRemaining > 0
                           ? `Cooldown ${cooldownRemaining}d`
-                          : isMandorTest
-                            ? 'Tes Blokir'
-                            : 'Max 5 dtk'}
+                          : 'Max 5 dtk'}
                   </Text>
                   {cooldownRemaining > 0 ? (
                     <View style={styles.progressTrack}>
@@ -471,10 +449,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(206, 246, 166, 0.72)',
     borderColor: FarmColors.limeMid,
   },
-  durationChipWarnActive: {
-    backgroundColor: 'rgba(255, 237, 213, 0.84)',
-    borderColor: FarmColors.dotWarning,
-  },
   durationChipText: {
     fontFamily: FarmFonts.mono,
     fontSize: 11,
@@ -483,9 +457,6 @@ const styles = StyleSheet.create({
   },
   durationTextActive: {
     color: FarmColors.emeraldDark,
-  },
-  durationTextWarn: {
-    color: '#9A3412',
   },
   previewLine: {
     fontFamily: FarmFonts.mono,
@@ -520,9 +491,6 @@ const styles = StyleSheet.create({
   actionTileActiveLight: {
     backgroundColor: 'rgba(254, 243, 199, 0.62)',
     borderColor: '#F59E0B',
-  },
-  actionTileTest: {
-    borderColor: 'rgba(234, 88, 12, 0.55)',
   },
   actionTileDisabled: {
     opacity: 0.48,
